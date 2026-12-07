@@ -33,6 +33,7 @@ import { validateGTALocation } from '@/lib/geofence/gta'
 import { calculateFare, formatFareForCustomer } from '@/lib/fare/calculator'
 import { sendWhatsApp } from '@/lib/twilio/client'
 import { buildGreeting } from '@/lib/customer/greetings'
+import { fareTimeOfDay } from '@/lib/time/toronto'
 import { extractIntent } from '@/lib/customer/intent'
 import { findLandmark, getLandmarkOption } from '@/lib/landmarks'
 import { assertValidTransition, InvalidTransitionError } from '@/lib/customer/stateMachine'
@@ -40,7 +41,6 @@ import { logger, maskPhone } from '@/lib/logger'
 import type {
   ConversationState,
   ConversationStage,
-  TimeOfDay,
   PendingLandmark,
 } from '@/types'
 
@@ -412,7 +412,7 @@ async function buildAndShowConfirmation(
     distanceKm: route.distanceKm,
     durationMin: route.durationMin,
     serviceType: convo.serviceType!,
-    timeOfDay: getTimeOfDay(),
+    timeOfDay: fareTimeOfDay(new Date()),
     heavyTraffic: route.heavyTraffic,
     packageSize: convo.packageSize,
     fragile: convo.fragile,
@@ -653,9 +653,3 @@ function normalisePhone(from: string): string {
   return from.startsWith('whatsapp:') ? from.slice('whatsapp:'.length) : from
 }
 
-function getTimeOfDay(): TimeOfDay {
-  const hour = new Date().getHours()
-  if ((hour >= 7 && hour < 9) || (hour >= 16 && hour < 19)) return 'peak'
-  if (hour >= 22) return 'late'
-  return 'normal'
-}
