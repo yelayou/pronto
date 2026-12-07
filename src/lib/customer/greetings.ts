@@ -13,6 +13,8 @@
  * This prevents repetitive copy while maintaining predictability.
  */
 
+import { torontoClock, type TorontoClock } from '@/lib/time/toronto'
+
 // ─── Helper: Easter calculation (Computus algorithm) ───────────────────────────
 function getEasterDate(year: number): Date {
   const a = year % 19
@@ -146,13 +148,15 @@ function getCanadianHolidays(year: number): Holiday[] {
 }
 
 // ─── Helper: Check if today is a holiday ───────────────────────────────────────
-function isHolidayToday(now: Date): string | null {
-  const holidays = getCanadianHolidays(now.getFullYear())
+function isHolidayToday(today: TorontoClock): string | null {
+  // Holiday dates are calendar dates: built and read with local-time getters,
+  // so they're compared field-by-field against the Toronto calendar date.
+  const holidays = getCanadianHolidays(today.year)
   for (const holiday of holidays) {
     if (
-      holiday.date.getFullYear() === now.getFullYear() &&
-      holiday.date.getMonth() === now.getMonth() &&
-      holiday.date.getDate() === now.getDate()
+      holiday.date.getFullYear() === today.year &&
+      holiday.date.getMonth() === today.month &&
+      holiday.date.getDate() === today.day
     ) {
       return holiday.name
     }
@@ -603,19 +607,18 @@ function getGreetingVariants(ctx: GreetingContext): string[] {
  *
  * @param name - Customer's name (optional). If provided, customer is treated as returning.
  * @param phone - Customer's phone number (used for deterministic variant rotation).
+ * @param now - The current instant; read as Toronto wall-clock time.
  * @returns A personalized, deterministic greeting string.
  */
-export function buildGreeting(name: string | undefined, phone: string): string {
-  const now = new Date()
-  const hour = now.getHours()
-  const dayOfWeek = now.getDay()
-  const month = now.getMonth()
+export function buildGreeting(name: string | undefined, phone: string, now: Date = new Date()): string {
+  const clock = torontoClock(now)
+  const dayOfWeek = clock.weekday
 
-  const timeOfDay = getTimeOfDay(hour)
+  const timeOfDay = getTimeOfDay(clock.hour)
   const dayName = getDayName(dayOfWeek)
   const isWeekend = dayOfWeek === 0 || dayOfWeek === 6
-  const season = getSeason(month)
-  const holiday = isHolidayToday(now)
+  const season = getSeason(clock.month)
+  const holiday = isHolidayToday(clock)
 
   const ctx: GreetingContext = {
     timeOfDay,
@@ -630,8 +633,7 @@ export function buildGreeting(name: string | undefined, phone: string): string {
   const variants = getGreetingVariants(ctx)
 
   // Deterministic variant selection: hash(phone + date) % count
-  const dateString = now.toISOString().split('T')[0] // YYYY-MM-DD
-  const hashInput = phone + dateString
+  const hashInput = phone + clock.isoDate // Toronto calendar date
   const variantIndex = simpleHash(hashInput) % variants.length
 
   return variants[variantIndex]
