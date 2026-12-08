@@ -7,6 +7,7 @@ WhatsApp-only ride and package delivery for the GTA. **See [README.md](README.md
 ## Mental model
 
 - **Claude is a parser, not an agent.** `src/lib/customer/intent.ts` makes one `extract_booking_fields` tool call per customer message. A deterministic TypeScript state machine drives the conversation. Don't add agent loops or let Claude choose the next stage.
+- **Customer-flow rules live in the conversation turn.** `decideTurn()` in `src/lib/customer/turn.ts` decides the next state, replies and effects for one message, with lookups (Claude, Maps) passed in as resolvers. It never touches Supabase or Twilio. `handler.ts` is only the shell that loads state and carries out the result. Test flow changes with the scripted conversations in `__tests__/fixtures/conversation-scripts.ts`. Terms: `CONTEXT.md`.
 - **One entry point, one processor.** `/api/webhook` (Twilio) and `/api/worker` (QStash) both call `processWebhookPayload()` in `src/lib/webhook/processor.ts`. That function rate-limits, dedups on `MessageSid`, then routes on `From === DISPATCHER_PHONE`. Put new cross-cutting behaviour there, not in either route.
 - **Stage changes go through the transition map.** `ALLOWED_TRANSITIONS` / `assertValidTransition()` in `src/lib/customer/stateMachine.ts`. Adding a stage means updating `ConversationStage` in `src/types/index.ts`, the map, and `__tests__/unit/state-machine.test.ts`.
 - **Conversation writes use optimistic locking** (`version` column). A `ConversationVersionError` means a concurrent message won; the processor drops it on purpose.

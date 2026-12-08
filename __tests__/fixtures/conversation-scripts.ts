@@ -3,16 +3,12 @@
  *
  * Each script is a sequence of customer messages with what Pronto does in
  * response: the reply, the stage the conversation is left in, and anything
- * saved, booked or sent to the dispatcher.
+ * saved or booked.
  *
- * These pin the behaviour of the customer flow *as it is today*, so the
- * conversation turn extraction (PRO-77) can be checked against them. Steps
- * marked `bug` record current behaviour that is wrong; the bug-fix issues
- * (PRO-78, PRO-80) turn them into corrected expectations.
- *
- * The scripts are runner-agnostic data. Today they run against
- * handleCustomerMessage (conversation-scripts.handler.test.ts); PRO-77 adds a
- * runner for decideTurn and deletes the handler one.
+ * They pin the customer flow's behaviour. Written against the old handler
+ * (PRO-76), they now run against decideTurn (conversation-scripts.test.ts).
+ * Steps marked `bug` record current behaviour that is wrong; the bug-fix
+ * issues (PRO-78, PRO-80) turn them into corrected expectations.
  *
  * World every runner must provide:
  * - Clock: Tuesday 2026-12-08, 11:00 Toronto (normal fare hours).
@@ -45,11 +41,6 @@ export interface ScriptStep {
   claude?: Record<string, unknown> | 'error'
   /** Substrings or patterns that must all appear in Pronto's reply. */
   reply: Array<string | RegExp>
-  /**
-   * The turn fails with this error instead of replying (`reply` must be []).
-   * The processor then sends the customer its generic outage message.
-   */
-  error?: 'InvalidTransitionError'
   /** Stage the stored conversation is left in; null if none exists. */
   stage: ConversationStage | null
   /** Fields the stored conversation must have (undefined = cleared/absent). */
@@ -58,8 +49,6 @@ export interface ScriptStep {
   customerName?: string
   /** A booking created by this message. Absent = no booking created. */
   booking?: Partial<BookingRecord>
-  /** Substrings of a WhatsApp sent to the dispatcher. Absent = none sent. */
-  dispatcherMessage?: string[]
   /** Current behaviour is wrong: what should happen, and which issue fixes it. */
   bug?: string
 }
@@ -175,9 +164,7 @@ export const CONVERSATION_SCRIPTS: ConversationScript[] = [
           dropoffAddress: '456 Bloor St W',
           passengerCount: 2,
           paymentMethod: 'cash',
-          dispatcherNotified: true,
         },
-        dispatcherMessage: ['New booking request', '*#1*', '👤 Sam', 'CONFIRM 1'],
       },
       { say: 'hello?', reply: ['Your booking is confirmed and waiting for the driver'], stage: 'confirmed' },
     ],
@@ -234,7 +221,6 @@ export const CONVERSATION_SCRIPTS: ConversationScript[] = [
         reply: ['✅ Booking *#1* submitted!'],
         stage: 'confirmed',
         booking: { serviceType: 'package', packageSize: 'small', fragile: false, recipientName: 'Maria Lopez', paymentMethod: 'etransfer' },
-        dispatcherMessage: ['New booking request', '📦 small', 'e-transfer'],
       },
     ],
   },
@@ -308,7 +294,7 @@ export const CONVERSATION_SCRIPTS: ConversationScript[] = [
   },
 
   {
-    name: 'airport pickup chosen before the service fails the turn',
+    name: 'airport pickup chosen before the service is refused',
     world: { customerName: 'Ana', conversation: { stage: 'awaiting_service' } },
     steps: [
       {
@@ -320,16 +306,16 @@ export const CONVERSATION_SCRIPTS: ConversationScript[] = [
       },
       {
         say: '1',
-        reply: [],
-        error: 'InvalidTransitionError',
+        reply: ['Which terminal at Pearson?'],
         stage: 'awaiting_landmark',
-        bug: 'awaiting_landmark → awaiting_service is missing from the transition map. The handler means to reset and apologise, but returns the stage handler without await, so its catch never runs: the error escapes, the customer gets the generic outage message, and every retry fails the same way. Should set pickup to Terminal 1 and ask for the service (PRO-78).',
+        saved: { pickupAddress: 'the airport', pendingLandmark: { field: 'pickup', landmarkId: 'pearson' } },
+        bug: 'awaiting_landmark → awaiting_service is missing from the transition map, so the turn keeps the state and asks again; the customer can never pick a terminal. Should set pickup to Terminal 1 and ask for the service (PRO-78).',
       },
     ],
   },
 
   {
-    name: 'switching from ride to package at payment fails the turn',
+    name: 'switching from ride to package at payment is refused',
     world: {
       customerName: 'Ana',
       conversation: {
@@ -344,11 +330,10 @@ export const CONVERSATION_SCRIPTS: ConversationScript[] = [
       {
         say: "actually it's a package, not a ride",
         claude: { serviceType: 'package' },
-        reply: [],
-        error: 'InvalidTransitionError',
+        reply: [PAYMENT_PROMPT],
         stage: 'awaiting_payment',
         saved: { serviceType: 'ride' },
-        bug: 'awaiting_payment → awaiting_pkg_size is a backward transition. The error escapes the handler (see the airport script), so the customer gets the generic outage message and cannot switch. Should keep both addresses and ask for the package size (PRO-78).',
+        bug: 'awaiting_payment → awaiting_pkg_size is a backward transition, so the turn keeps the state and asks for payment again; the customer cannot switch. Should keep both addresses and ask for the package size (PRO-78).',
       },
     ],
   },
