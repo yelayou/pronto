@@ -204,7 +204,7 @@ src/
 │   │   └── worker/        ← QStash job processor
 │   └── page.tsx
 ├── lib/
-│   ├── customer/          ← Customer conversation handler, intent extraction, state machine
+│   ├── customer/          ← Conversation turn (turn.ts), shell (handler.ts), intent extraction, state machine
 │   ├── dispatcher/        ← Dispatcher commands + handler
 │   ├── fare/              ← Pure fare calculator (no side effects)
 │   ├── geofence/          ← GTA geofence validator (ray-casting)
