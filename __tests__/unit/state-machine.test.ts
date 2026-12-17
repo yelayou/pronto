@@ -69,6 +69,11 @@ describe('assertValidTransition — valid transitions pass', () => {
     ['awaiting_payment', 'awaiting_payment'],   // self-transition
     ['awaiting_confirm', 'awaiting_confirm'],   // correction re-shows summary
     ['awaiting_confirm', 'confirmed'],
+    // PRO-78: moves the conversation turn needs (see transition-sync.test.ts)
+    ['awaiting_payment', 'awaiting_pkg_size'],  // switched ride → package
+    ['awaiting_payment', 'awaiting_dropoff'],   // drop-off couldn't be geocoded
+    ['awaiting_confirm', 'awaiting_pickup'],    // corrected pickup couldn't be geocoded
+    ['awaiting_landmark', 'awaiting_service'],  // terminal picked before the service
   ]
 
   for (const [from, to] of validCases) {
@@ -84,14 +89,15 @@ describe('assertValidTransition — invalid transitions throw', () => {
   const invalidCases: [ConversationStage, ConversationStage][] = [
     ['confirmed', 'awaiting_service'],          // terminal → anything
     ['confirmed', 'idle'],
-    ['awaiting_payment', 'awaiting_pickup'],    // backward
-    ['awaiting_payment', 'awaiting_service'],   // backward
-    ['awaiting_confirm', 'awaiting_pickup'],    // backward
-    ['awaiting_confirm', 'idle'],               // backward
+    ['awaiting_payment', 'awaiting_service'],   // service type is never cleared
+    ['awaiting_payment', 'awaiting_name'],
+    ['awaiting_confirm', 'awaiting_payment'],   // payment is never cleared
+    ['awaiting_confirm', 'awaiting_landmark'],  // no landmark question at confirmation
+    ['awaiting_confirm', 'idle'],
     ['awaiting_pax', 'awaiting_service'],       // backward
     ['awaiting_name', 'awaiting_pickup'],       // skips awaiting_service
     ['idle', 'confirmed'],                      // impossible jump
-    ['awaiting_landmark', 'awaiting_service'],  // landmark can't go backward
+    ['awaiting_pax', 'confirmed'],              // only from awaiting_confirm
     ['awaiting_landmark', 'idle'],
   ]
 
