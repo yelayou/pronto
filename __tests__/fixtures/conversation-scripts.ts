@@ -8,19 +8,20 @@
  * They pin the customer flow's behaviour. Written against the old handler
  * (PRO-76), they now run against decideTurn (conversation-scripts.test.ts).
  * Steps marked `bug` record current behaviour that is wrong; the bug-fix
- * issues (PRO-78, PRO-80) turn them into corrected expectations.
+ * issue (PRO-80) turns them into corrected expectations.
  *
  * World every runner must provide:
  * - Clock: Tuesday 2026-12-08, 11:00 Toronto (normal fare hours).
  * - Geocoding: every address resolves to a point in the GTA, except those in
  *   `unresolvable`.
- * - Routing: always 25 km / 30 min, no heavy traffic. A ride is therefore
+ * - Routing: always 25 km / 30 min, no heavy traffic (unless `noRoute`). A ride is therefore
  *   $25.09, shown as the range $23.83–$26.34.
  * - Reverse geocoding: a pin at (lat, lng) resolves to "Pinned <lat>, <lng>".
  */
 
 import type { BookingRecord, ConversationStage, ConversationState } from '@/types'
 import { calculateFare } from '@/lib/fare/calculator'
+import { LANDMARKS } from '@/lib/landmarks'
 
 export const SCRIPT_NOW = new Date('2026-12-08T16:00:00Z') // Tue 11:00 EST
 export const CUSTOMER_FROM = 'whatsapp:+14165550100'
@@ -64,6 +65,8 @@ export interface ConversationScript {
     conversation?: Omit<ConversationState, 'customerPhone' | 'updatedAt'>
     /** Addresses geocoding can't resolve. */
     unresolvable?: string[]
+    /** Routing fails for every request. */
+    noRoute?: boolean
   }
   steps: ScriptStep[]
 }
@@ -99,6 +102,10 @@ const SERVICE_MENU = 'What can we help you with today?'
 const PAX_PROMPT = 'How many *passengers*?'
 const PAYMENT_PROMPT = 'How would you like to pay?'
 const DROPOFF_PROMPT = "what's the *drop-off address*?"
+const PKG_SIZE_PROMPT = 'What size is the package?'
+
+const [TERMINAL_1] = LANDMARKS.pearson.options
+const [, UNION_BAY_ST] = LANDMARKS.union_station.options
 
 // ─── Scripts ──────────────────────────────────────────────────────────────────
 
@@ -266,8 +273,7 @@ export const CONVERSATION_SCRIPTS: ConversationScript[] = [
         claude: { passengerCount: 1 },
         reply: [PAYMENT_PROMPT],
         stage: 'awaiting_payment',
-        saved: { dropoffAddress: 'Terminal 1', dropoffLat: undefined, dropoffLng: undefined },
-        bug: "The terminal's coordinates are wiped because every turn re-sets both addresses. The fare is later priced by geocoding the label \"Terminal 1\". Should keep 43.6777, -79.6248 (PRO-78).",
+        saved: { dropoffAddress: 'Terminal 1', dropoffLat: TERMINAL_1.lat, dropoffLng: TERMINAL_1.lng },
       },
       {
         say: 'cash',
@@ -279,22 +285,46 @@ export const CONVERSATION_SCRIPTS: ConversationScript[] = [
   },
 
   {
-    name: 'Union Station never asks which entrance',
+    name: 'every detail in one message, then the terminal: the booking is quoted',
     world: { customerName: 'Ana', conversation: { stage: 'awaiting_service' } },
     steps: [
       {
-        say: 'pick me up at union station',
-        claude: { pickupAddress: 'Union Station' },
-        reply: [SERVICE_MENU],
-        stage: 'awaiting_service',
-        saved: { pickupAddress: 'Union Station', pendingLandmark: undefined },
-        bug: 'The handler looks the landmark up with findLandmark("union_station"), which matches trigger words in free text, not ids, so it finds nothing and skips the question. Billy Bishop has the same problem; Pearson only works because its id is also a trigger. Should ask "Which entrance at Union Station?" (PRO-78).',
+        say: 'ride from 100 King St W to the airport, 2 of us, paying cash',
+        claude: { serviceType: 'ride', pickupAddress: '100 King St W', dropoffAddress: 'the airport', passengerCount: 2, paymentMethod: 'cash' },
+        reply: ['Which terminal at Pearson?'],
+        stage: 'awaiting_landmark',
+      },
+      {
+        say: '1',
+        reply: ['📍 Drop-off set to *Terminal 1*', 'from *100 King St W* to *Terminal 1*', RIDE_FARE_RANGE],
+        stage: 'awaiting_confirm',
+        saved: { dropoffLat: TERMINAL_1.lat, dropoffLng: TERMINAL_1.lng, fareResult: expectFare(25.086) },
       },
     ],
   },
 
   {
-    name: 'airport pickup chosen before the service is refused',
+    name: 'Union Station: the customer picks an entrance',
+    world: { customerName: 'Ana', conversation: { stage: 'awaiting_service' } },
+    steps: [
+      {
+        say: 'pick me up at union station',
+        claude: { pickupAddress: 'Union Station' },
+        reply: ['Which entrance at Union Station?'],
+        stage: 'awaiting_landmark',
+        saved: { pendingLandmark: { field: 'pickup', landmarkId: 'union_station' } },
+      },
+      {
+        say: '2',
+        reply: ['📍 Pickup set to *Bay St entrance*', SERVICE_MENU],
+        stage: 'awaiting_service',
+        saved: { pickupAddress: UNION_BAY_ST.label, pickupLat: UNION_BAY_ST.lat, pickupLng: UNION_BAY_ST.lng, pendingLandmark: undefined },
+      },
+    ],
+  },
+
+  {
+    name: 'airport pickup chosen before the service',
     world: { customerName: 'Ana', conversation: { stage: 'awaiting_service' } },
     steps: [
       {
@@ -306,16 +336,22 @@ export const CONVERSATION_SCRIPTS: ConversationScript[] = [
       },
       {
         say: '1',
-        reply: ['Which terminal at Pearson?'],
-        stage: 'awaiting_landmark',
-        saved: { pickupAddress: 'the airport', pendingLandmark: { field: 'pickup', landmarkId: 'pearson' } },
-        bug: 'awaiting_landmark → awaiting_service is missing from the transition map, so the turn keeps the state and asks again; the customer can never pick a terminal. Should set pickup to Terminal 1 and ask for the service (PRO-78).',
+        reply: ['📍 Pickup set to *Terminal 1*', SERVICE_MENU],
+        stage: 'awaiting_service',
+        saved: { pickupAddress: 'Terminal 1', pickupLat: TERMINAL_1.lat, pickupLng: TERMINAL_1.lng, pendingLandmark: undefined },
+      },
+      {
+        say: 'a ride please',
+        claude: { serviceType: 'ride' },
+        reply: [DROPOFF_PROMPT],
+        stage: 'awaiting_dropoff',
+        saved: { serviceType: 'ride', pickupLat: TERMINAL_1.lat, pickupLng: TERMINAL_1.lng },
       },
     ],
   },
 
   {
-    name: 'switching from ride to package at payment is refused',
+    name: 'switching from ride to package at payment',
     world: {
       customerName: 'Ana',
       conversation: {
@@ -330,10 +366,9 @@ export const CONVERSATION_SCRIPTS: ConversationScript[] = [
       {
         say: "actually it's a package, not a ride",
         claude: { serviceType: 'package' },
-        reply: [PAYMENT_PROMPT],
-        stage: 'awaiting_payment',
-        saved: { serviceType: 'ride' },
-        bug: 'awaiting_payment → awaiting_pkg_size is a backward transition, so the turn keeps the state and asks for payment again; the customer cannot switch. Should keep both addresses and ask for the package size (PRO-78).',
+        reply: [PKG_SIZE_PROMPT],
+        stage: 'awaiting_pkg_size',
+        saved: { serviceType: 'package', pickupAddress: '123 Queen St W', dropoffAddress: '456 Bloor St W' },
       },
     ],
   },
@@ -353,8 +388,7 @@ export const CONVERSATION_SCRIPTS: ConversationScript[] = [
         claude: { dropoffAddress: '456 Bloor St W' },
         reply: [PAX_PROMPT],
         stage: 'awaiting_pax',
-        saved: { pickupAddress: 'Pinned 43.6532, -79.3832', pickupLat: undefined, pickupLng: undefined },
-        bug: "The pin's exact coordinates are wiped by the next turn and re-geocoded from the address text later. Should keep 43.6532, -79.3832 (PRO-78).",
+        saved: { pickupAddress: 'Pinned 43.6532, -79.3832', pickupLat: GTA_PIN.lat, pickupLng: GTA_PIN.lng },
       },
       {
         say: { pin: OTTAWA_PIN },
@@ -394,7 +428,7 @@ export const CONVERSATION_SCRIPTS: ConversationScript[] = [
   },
 
   {
-    name: 'an address that cannot be geocoded loses the payment answer',
+    name: 'an address that cannot be geocoded is asked for again',
     world: {
       customerName: 'Ana',
       unresolvable: ['Nowhere Lane'],
@@ -410,18 +444,40 @@ export const CONVERSATION_SCRIPTS: ConversationScript[] = [
       {
         say: 'cash',
         claude: { paymentMethod: 'cash' },
-        reply: ["I couldn't resolve one of the addresses", '📍 Drop-off: Nowhere Lane'],
-        stage: 'awaiting_payment',
-        saved: { paymentMethod: undefined },
-        bug: 'Nothing is saved when geocoding fails, so "cash" is lost. Should keep paymentMethod and ask only for a new drop-off (PRO-78).',
+        reply: ["couldn't find *Nowhere Lane*", DROPOFF_PROMPT],
+        stage: 'awaiting_dropoff',
+        saved: { paymentMethod: 'cash', pickupAddress: '123 Queen St W', dropoffAddress: undefined, fareResult: undefined },
       },
       {
         say: 'the drop-off is 456 Bloor St W',
         claude: { dropoffAddress: '456 Bloor St W' },
-        reply: [PAYMENT_PROMPT],
+        reply: ['from *123 Queen St W* to *456 Bloor St W*', 'paying cash', RIDE_FARE_RANGE],
+        stage: 'awaiting_confirm',
+        saved: { dropoffAddress: '456 Bloor St W', paymentMethod: 'cash' },
+      },
+    ],
+  },
+
+  {
+    name: 'route lookup fails: the answer is kept and the quote retried',
+    world: {
+      customerName: 'Ana',
+      noRoute: true,
+      conversation: {
         stage: 'awaiting_payment',
-        saved: { dropoffAddress: '456 Bloor St W' },
-        bug: 'Asks for payment again because the earlier answer was lost (PRO-78).',
+        serviceType: 'ride',
+        pickupAddress: '123 Queen St W',
+        dropoffAddress: '456 Bloor St W',
+        passengerCount: 1,
+      },
+    },
+    steps: [
+      {
+        say: 'cash',
+        claude: { paymentMethod: 'cash' },
+        reply: ["couldn't calculate the route"],
+        stage: 'awaiting_payment',
+        saved: { paymentMethod: 'cash', fareResult: undefined },
       },
     ],
   },

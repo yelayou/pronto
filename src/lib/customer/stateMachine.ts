@@ -17,90 +17,69 @@ export class InvalidTransitionError extends Error {
 // ─── Transition map ───────────────────────────────────────────────────────────
 
 /**
- * Exhaustive list of legal stage advances.
+ * Every stage change the conversation turn (turn.ts) can make.
  *
- * Design rules:
- *  - Forward jumps are allowed: NLU can capture multiple fields in one message
- *    and skip stages (e.g. awaiting_service → awaiting_payment in one turn).
- *  - Self-transitions are allowed: if the customer's reply doesn't move the
- *    flow forward, computeNextStage returns the same stage.
- *  - Backward transitions are NOT allowed: prevents bug-driven regressions
- *    (e.g. awaiting_payment → awaiting_pickup).
- *  - awaiting_landmark is a side-step: can be entered from most pickup/dropoff
- *    stages and exits forward (never backward) once resolved.
- *  - confirmed is terminal: no transitions out.
+ * Kept in sync with decideTurn by __tests__/unit/transition-sync.test.ts,
+ * which works the required entries out from computeNextStage. If that test
+ * fails, change this map, not the test.
+ *
+ * Why stages can move "backward" (PRO-78):
+ *  - Switching service type swaps the detail questions (passengers ↔ package
+ *    size / recipient), at any stage up to confirmation.
+ *  - An address that can't be geocoded is cleared and asked for again
+ *    (→ awaiting_pickup / awaiting_dropoff).
+ *  - A landmark answer can arrive before earlier questions were answered, so
+ *    awaiting_landmark can exit to any collection stage.
+ * What it still forbids: entering awaiting_name or awaiting_service from the
+ * middle of a booking, reaching confirmed except from awaiting_confirm,
+ * leaving confirmed, and asking for a landmark at confirmation.
  */
+const DETAIL_STAGES: ConversationStage[] = [
+  'awaiting_pax',
+  'awaiting_pkg_size',
+  'awaiting_recipient',
+  'awaiting_payment',
+]
+
 export const ALLOWED_TRANSITIONS: Record<ConversationStage, ConversationStage[]> = {
-  idle: [
-    'awaiting_name',
-    'awaiting_service',
-  ],
-  awaiting_name: [
-    'awaiting_service',
-  ],
+  idle: ['awaiting_name', 'awaiting_service'],
+  awaiting_name: ['awaiting_service'],
   awaiting_service: [
     'awaiting_service',
     'awaiting_pickup',
     'awaiting_dropoff',
+    ...DETAIL_STAGES,
+    'awaiting_confirm',
+    'awaiting_landmark',
+  ],
+  awaiting_pickup: ['awaiting_pickup', 'awaiting_dropoff', ...DETAIL_STAGES, 'awaiting_confirm', 'awaiting_landmark'],
+  awaiting_dropoff: ['awaiting_pickup', 'awaiting_dropoff', ...DETAIL_STAGES, 'awaiting_confirm', 'awaiting_landmark'],
+  awaiting_landmark: [
+    'awaiting_service',
+    'awaiting_pickup',
+    'awaiting_dropoff',
+    ...DETAIL_STAGES,
+    'awaiting_confirm',
+    'awaiting_landmark',
+  ],
+  awaiting_pax: ['awaiting_pickup', 'awaiting_dropoff', ...DETAIL_STAGES, 'awaiting_confirm', 'awaiting_landmark'],
+  awaiting_pkg_size: ['awaiting_pickup', 'awaiting_dropoff', ...DETAIL_STAGES, 'awaiting_confirm', 'awaiting_landmark'],
+  awaiting_recipient: [
+    'awaiting_pickup',
+    'awaiting_dropoff',
     'awaiting_pax',
-    'awaiting_pkg_size',
     'awaiting_recipient',
     'awaiting_payment',
     'awaiting_confirm',
     'awaiting_landmark',
   ],
-  awaiting_pickup: [
+  awaiting_payment: ['awaiting_pickup', 'awaiting_dropoff', ...DETAIL_STAGES, 'awaiting_confirm', 'awaiting_landmark'],
+  awaiting_confirm: [
     'awaiting_pickup',
     'awaiting_dropoff',
     'awaiting_pax',
     'awaiting_pkg_size',
     'awaiting_recipient',
-    'awaiting_payment',
-    'awaiting_confirm',
-    'awaiting_landmark',
-  ],
-  awaiting_dropoff: [
-    'awaiting_dropoff',
-    'awaiting_pax',
-    'awaiting_pkg_size',
-    'awaiting_recipient',
-    'awaiting_payment',
-    'awaiting_confirm',
-    'awaiting_landmark',
-  ],
-  awaiting_landmark: [
-    'awaiting_dropoff',
-    'awaiting_pax',
-    'awaiting_pkg_size',
-    'awaiting_recipient',
-    'awaiting_payment',
-    'awaiting_confirm',
-  ],
-  awaiting_pax: [
-    'awaiting_pax',
-    'awaiting_payment',
-    'awaiting_confirm',
-    'awaiting_landmark',
-  ],
-  awaiting_pkg_size: [
-    'awaiting_pkg_size',
-    'awaiting_recipient',
-    'awaiting_payment',
-    'awaiting_confirm',
-    'awaiting_landmark',
-  ],
-  awaiting_recipient: [
-    'awaiting_recipient',
-    'awaiting_payment',
-    'awaiting_confirm',
-    'awaiting_landmark',
-  ],
-  awaiting_payment: [
-    'awaiting_payment',
-    'awaiting_confirm',
-    'awaiting_landmark',
-  ],
-  awaiting_confirm: [
     'awaiting_confirm',
     'confirmed',
   ],

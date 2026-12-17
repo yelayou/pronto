@@ -26,7 +26,7 @@ import { validateGTALocation } from '@/lib/geofence/gta'
 import { calculateFare, formatFareForCustomer } from '@/lib/fare/calculator'
 import { buildGreeting } from '@/lib/customer/greetings'
 import { fareTimeOfDay } from '@/lib/time/toronto'
-import { findLandmark, getLandmarkOption } from '@/lib/landmarks'
+import { LANDMARKS, getLandmarkOption } from '@/lib/landmarks'
 import { assertValidTransition, InvalidTransitionError } from '@/lib/customer/stateMachine'
 import { logger, maskPhone } from '@/lib/logger'
 
@@ -199,26 +199,17 @@ async function landmarkResolution(turn: Turn, pending: PendingLandmark): Promise
 
   if (input.kind === 'pin') {
     const address = await resolvers.reverseGeocode(input.lat, input.lng)
-    const updated = setPlace(convo, pending.field, address, input)
-    const nextStage = computeNextStage(updated)
-    assertValidTransition(convo.stage, nextStage)
-    return save({ ...updated, stage: nextStage, pendingLandmark: undefined }, nextPromptForStage(nextStage, updated))
+    return advance(turn, setPlace(convo, pending.field, address, input))
   }
 
   const option = getLandmarkOption(pending.landmarkId, parseInt(input.body.trim(), 10) - 1)
   if (!option) {
-    const optionCount = findLandmark(pending.landmarkId)?.options.length ?? 2
+    const optionCount = LANDMARKS[pending.landmarkId]?.options.length ?? 2
     return keep(`Please reply with a number (1–${optionCount}) to choose a spot, or share your 📍 location pin.`)
   }
 
-  const updated = setPlace(convo, pending.field, option.label, option)
-  const nextStage = computeNextStage(updated)
-  assertValidTransition(convo.stage, nextStage)
-  const pinLabel = pending.field === 'pickup' ? `📍 Pickup set to *${option.label}*` : `📍 Drop-off set to *${option.label}*`
-  return save(
-    { ...updated, stage: nextStage, pendingLandmark: undefined },
-    `${pinLabel}\n\n${nextPromptForStage(nextStage, updated)}`
-  )
+  const label = pending.field === 'pickup' ? `📍 Pickup set to *${option.label}*` : `📍 Drop-off set to *${option.label}*`
+  return advance(turn, setPlace(convo, pending.field, option.label, option), label)
 }
 
 /** Every collection stage: run extraction, merge, and advance as far as possible. */
@@ -230,8 +221,7 @@ async function fieldCollection(turn: Turn): Promise<TurnResult> {
   const merged = applyDelta(convo, delta)
 
   if (delta.needsDisambiguation && delta.disambiguationField && delta.landmarkId) {
-    // PRO-78: findLandmark matches trigger words, not ids — only 'pearson' resolves.
-    const landmark = findLandmark(delta.landmarkId)
+    const landmark = LANDMARKS[delta.landmarkId]
     if (landmark) {
       assertValidTransition(convo.stage, 'awaiting_landmark')
       const pendingLandmark: PendingLandmark = { field: delta.disambiguationField, landmarkId: delta.landmarkId }
@@ -239,11 +229,7 @@ async function fieldCollection(turn: Turn): Promise<TurnResult> {
     }
   }
 
-  const nextStage = computeNextStage(merged)
-  if (nextStage === 'awaiting_confirm') return quote(turn, merged)
-
-  assertValidTransition(convo.stage, nextStage)
-  return save({ ...merged, stage: nextStage }, nextPromptForStage(nextStage, merged))
+  return advance(turn, merged)
 }
 
 async function locationPin(turn: Turn, pin: LatLng): Promise<TurnResult> {
@@ -259,13 +245,24 @@ async function locationPin(turn: Turn, pin: LatLng): Promise<TurnResult> {
   const address = await resolvers.reverseGeocode(pin.lat, pin.lng)
   const needsPickup = !convo.pickupAddress || convo.stage === 'awaiting_pickup' || convo.stage === 'awaiting_service'
   const merged = setPlace(convo, needsPickup ? 'pickup' : 'dropoff', address, pin)
+  return advance(turn, merged, `📍 ${needsPickup ? 'Pickup' : 'Drop-off'}: *${address}*`)
+}
 
-  const nextStage = computeNextStage(merged)
-  if (nextStage === 'awaiting_confirm') return quote(turn, merged)
-
-  assertValidTransition(convo.stage, nextStage)
-  const pinLabel = needsPickup ? 'Pickup' : 'Drop-off'
-  return save({ ...merged, stage: nextStage }, `📍 ${pinLabel}: *${address}*\n\n${nextPromptForStage(nextStage, merged)}`)
+/**
+ * Move to the next unanswered question, or quote once everything is known.
+ * `label` (e.g. "📍 Pickup set to …") is put before the reply.
+ */
+async function advance(turn: Turn, draft: Draft, label?: string): Promise<TurnResult> {
+  const nextStage = computeNextStage(draft)
+  let result: TurnResult
+  if (nextStage === 'awaiting_confirm') {
+    result = await quote(turn, draft)
+  } else {
+    assertValidTransition(turn.convo.stage, nextStage)
+    result = save({ ...draft, stage: nextStage, pendingLandmark: undefined }, nextPromptForStage(nextStage, draft))
+  }
+  if (label) result.replies[0] = `${label}\n\n${result.replies[0]}`
+  return result
 }
 
 /** The summary is showing: confirm, cancel, correct, or re-show it. */
@@ -278,6 +275,8 @@ async function confirmation(turn: Turn): Promise<TurnResult> {
   }
 
   if (delta.confirmationIntent === 'confirm') {
+    // No price (e.g. the last route lookup failed): quote again rather than book without a fare.
+    if (!convo.fareResult) return advance(turn, convo)
     assertValidTransition(convo.stage, 'confirmed')
     return {
       conversation: { kind: 'save', state: { ...convo, stage: 'confirmed' } },
@@ -286,7 +285,8 @@ async function confirmation(turn: Turn): Promise<TurnResult> {
     }
   }
 
-  if (delta.confirmationIntent === 'correction') return quote(turn, applyDelta(convo, delta))
+  // A correction can switch service type and leave a question unanswered, so it goes through advance().
+  if (delta.confirmationIntent === 'correction') return advance(turn, applyDelta(convo, delta))
 
   // PRO-80: fields extracted without a confirmation intent are ignored here.
   return keep(`${buildProseSummary(convo)}\n\nDoes that look right? Just say *yes* to confirm or let me know what to change.`)
@@ -320,13 +320,21 @@ async function quote(turn: Turn, draft: Draft): Promise<TurnResult> {
     }
   }
 
-  // PRO-78: nothing is saved on these failure paths, so the turn's other answers are lost.
+  // An address couldn't be found: keep every other answer, clear that address and ask for it again.
   if (!pickup || !dropoff) {
-    return keep(
-      `I couldn't resolve one of the addresses. Could you double-check?\n\n` +
-        `📍 Pickup: ${convo.pickupAddress ?? 'not set'}\n` +
-        `📍 Drop-off: ${convo.dropoffAddress ?? 'not set'}\n\n` +
-        `You can also share a 📍 location pin for a precise spot.`
+    const missing = [!pickup && convo.pickupAddress, !dropoff && convo.dropoffAddress].filter(Boolean)
+    const cleared: Draft = {
+      ...convo,
+      ...(!pickup && { pickupAddress: undefined, pickupLat: undefined, pickupLng: undefined }),
+      ...(!dropoff && { dropoffAddress: undefined, dropoffLat: undefined, dropoffLng: undefined }),
+      fareResult: undefined,
+      pendingLandmark: undefined,
+    }
+    const nextStage = computeNextStage(cleared)
+    assertValidTransition(turn.convo.stage, nextStage)
+    return save(
+      { ...cleared, stage: nextStage },
+      `Sorry, I couldn't find *${missing.join('* or *')}* on the map.\n\n${nextPromptForStage(nextStage, cleared)}`
     )
   }
 
@@ -337,10 +345,13 @@ async function quote(turn: Turn, draft: Draft): Promise<TurnResult> {
     logger.error('Route lookup failed — returning null route', {}, err)
   }
   if (!route) {
-    return keep(
+    // Keep the answers (and any coordinates found) at the current stage; "yes" retries the quote.
+    assertValidTransition(turn.convo.stage, turn.convo.stage)
+    return save(
+      { ...convo, stage: turn.convo.stage, fareResult: undefined, pendingLandmark: undefined },
       `Sorry, I couldn't calculate the route right now. Could you confirm your addresses?\n\n` +
-        `📍 Pickup: ${convo.pickupAddress}\n📍 Drop-off: ${convo.dropoffAddress}\n\n` +
-        `Reply *yes* to retry or type a corrected address.`
+          `📍 Pickup: ${convo.pickupAddress}\n📍 Drop-off: ${convo.dropoffAddress}\n\n` +
+          `Reply *yes* to retry or type a corrected address.`
     )
   }
 
@@ -354,7 +365,7 @@ async function quote(turn: Turn, draft: Draft): Promise<TurnResult> {
     fragile: convo.fragile,
   })
 
-  assertValidTransition(convo.stage, 'awaiting_confirm')
+  assertValidTransition(turn.convo.stage, 'awaiting_confirm')
   const updated: Draft = { ...convo, stage: 'awaiting_confirm', fareResult }
   return save(updated, `${buildProseSummary(updated)}\n\nDoes that look right? Say *yes* to confirm or let me know what to change.`)
 }
@@ -385,12 +396,14 @@ function isExpired(convo: ConversationState, now: Date): boolean {
 }
 
 function applyDelta(convo: Draft, delta: FieldDelta): Draft {
-  // PRO-78: setting an address — even to its current value — clears its coordinates.
+  // Coordinates belong to an address: clear them only when the address actually changes.
+  const newPickup = delta.pickupAddress && delta.pickupAddress !== convo.pickupAddress
+  const newDropoff = delta.dropoffAddress && delta.dropoffAddress !== convo.dropoffAddress
   return {
     ...convo,
     ...(delta.serviceType && { serviceType: delta.serviceType }),
-    ...(delta.pickupAddress && { pickupAddress: delta.pickupAddress, pickupLat: undefined, pickupLng: undefined }),
-    ...(delta.dropoffAddress && { dropoffAddress: delta.dropoffAddress, dropoffLat: undefined, dropoffLng: undefined }),
+    ...(newPickup && { pickupAddress: delta.pickupAddress, pickupLat: undefined, pickupLng: undefined }),
+    ...(newDropoff && { dropoffAddress: delta.dropoffAddress, dropoffLat: undefined, dropoffLng: undefined }),
     ...(delta.passengerCount !== undefined && { passengerCount: delta.passengerCount }),
     ...(delta.packageSize && { packageSize: delta.packageSize }),
     ...(delta.fragile !== undefined && { fragile: delta.fragile }),
@@ -410,7 +423,7 @@ function setPlace(convo: Draft, field: 'pickup' | 'dropoff', address: string, at
 /** The question the customer is currently being asked. */
 function currentPrompt(convo: ConversationState): string {
   if (convo.stage === 'awaiting_landmark' && convo.pendingLandmark) {
-    const landmark = findLandmark(convo.pendingLandmark.landmarkId)
+    const landmark = LANDMARKS[convo.pendingLandmark.landmarkId]
     if (landmark) return landmark.prompt
   }
   if (convo.stage === 'awaiting_confirm') {

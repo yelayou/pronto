@@ -75,7 +75,8 @@ function createWorld(script: ConversationScript): World {
       extractFields: extractIntent,
       geocode: async (address) => (unresolvable.has(address) ? null : { lat: 43.6629, lng: -79.3957 }),
       reverseGeocode: async (lat, lng) => `Pinned ${lat}, ${lng}`,
-      route: async () => ({ distanceKm: 25, durationMin: 30, durationMinNoTraffic: 30, heavyTraffic: false }),
+      route: async () =>
+        script.world.noRoute ? null : { distanceKm: 25, durationMin: 30, durationMinNoTraffic: 30, heavyTraffic: false },
     },
   }
 }
