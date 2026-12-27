@@ -133,6 +133,26 @@ export interface PendingLandmark {
   landmarkId: string
 }
 
+/**
+ * What one customer message changed, as read by the parser (PRO-80).
+ * Only fields stated in that message are set; everything else is absent.
+ */
+export interface FieldDelta {
+  serviceType?: ServiceType
+  pickupAddress?: string
+  dropoffAddress?: string
+  passengerCount?: number
+  packageSize?: PackageSize
+  fragile?: boolean
+  recipientName?: string
+  paymentMethod?: PaymentMethod
+  /** Set when an address given in this message is an ambiguous landmark. */
+  needsDisambiguation?: boolean
+  disambiguationField?: 'pickup' | 'dropoff'
+  landmarkId?: string
+  confirmationIntent?: 'confirm' | 'cancel' | 'correction'
+}
+
 export interface ConversationState {
   customerPhone: string
   stage: ConversationStage

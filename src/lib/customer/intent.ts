@@ -1,34 +1,18 @@
+/**
+ * Field extraction — Claude reads one customer message and returns what it
+ * changed (PRT-63, reworked in PRO-80).
+ *
+ * Claude is a parser, not an agent: it never chooses the stage or the reply.
+ * decideTurn (turn.ts) merges the result into the conversation.
+ */
+
 import Anthropic from '@anthropic-ai/sdk'
 import type { Tool, ToolUseBlock } from '@anthropic-ai/sdk/resources'
+import type { ConversationState, FieldDelta } from '@/types'
+import { findLandmark } from '@/lib/landmarks'
 import { logger } from '@/lib/logger'
 
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })
-import { ConversationState, ServiceType, PackageSize, PaymentMethod } from '@/types'
-
-// ─── Intent extraction result types ────────────────────────────────────────────
-
-export interface IntentResult {
-  // Extracted fields (all optional — only what was found)
-  serviceType?: ServiceType
-  pickupAddress?: string
-  dropoffAddress?: string
-  passengerCount?: number
-  packageSize?: PackageSize
-  fragile?: boolean
-  recipientName?: string
-  paymentMethod?: PaymentMethod
-
-  // Disambiguation flag — set when pickup or dropoff matches a known ambiguous landmark
-  needsDisambiguation?: boolean
-  disambiguationField?: 'pickup' | 'dropoff'  // which field needs disambiguation
-  landmarkId?: string  // e.g. 'pearson', 'union_station', 'billy_bishop'
-
-  // What to ask the customer next (for the missing required field)
-  nextPrompt?: string
-
-  // Whether customer is confirming/cancelling an existing summary
-  confirmationIntent?: 'confirm' | 'cancel' | 'correction'
-}
 
 // ─── Tool schema for Claude tool_use ──────────────────────────────────────────
 
@@ -76,181 +60,88 @@ const EXTRACTION_TOOL: Tool = {
         enum: ['cash', 'etransfer'],
         description: 'Payment method: cash or e-transfer'
       },
-      ambiguousLandmark: {
-        type: 'string',
-        description:
-          'If pickup or dropoff matches a known ambiguous landmark, set this to the landmark ID: "pearson" (Pearson airport), "union_station" (Union Station), or "billy_bishop" (Billy Bishop Island airport)'
-      },
       confirmationIntent: {
         type: 'string',
         enum: ['confirm', 'cancel', 'correction'],
         description:
-          'If customer is confirming ("yes", "book it"), cancelling ("no", "nevermind"), or asking to correct, set this'
+          'Only when the bot is showing a booking summary: set if the customer confirms it, cancels it, or asks to change something'
       }
     }
   }
 }
 
-// ─── Landmark detection patterns ──────────────────────────────────────────────
+// ─── Confirm/cancel shortcut ──────────────────────────────────────────────────
+// At confirmation, a message made only of these words is answered without a
+// Claude call. Anything else ("no, the pickup is 10 Bay St") goes to Claude.
 
-const LANDMARK_PATTERNS: Record<
-  string,
-  { keywords: string[]; landmarkId: string }
-> = {
-  pearson: {
-    keywords: ['airport', 'pearson', 'yyz', 'international airport', 'lester b pearson'],
-    landmarkId: 'pearson'
-  },
-  union_station: {
-    keywords: ['union station', 'union', 'downtown'],
-    landmarkId: 'union_station'
-  },
-  billy_bishop: {
-    keywords: ['billy bishop', 'island airport', 'ytz', 'billy bishop airport'],
-    landmarkId: 'billy_bishop'
+const CONFIRM_WORDS = new Set(['yes', 'yep', 'yeah', 'yup', 'sure', 'confirm', 'confirmed', 'book', 'ok', 'okay', 'perfect', 'correct', 'right'])
+const CANCEL_WORDS = new Set(['no', 'nope', 'nah', 'cancel', 'nevermind'])
+const FILLER_WORDS = new Set([
+  'it', 'please', 'pls', 'thanks', 'thank', 'you', 'looks', 'good', 'great', 'go', 'ahead', 'all', 'that',
+  "that's", 'thats', 'is', 'do', 'just', 'never', 'mind', 'the', 'booking', 'ride', 'delivery',
+])
+
+function quickConfirmation(message: string): 'confirm' | 'cancel' | null {
+  const words = message.toLowerCase().replace(/[^a-z' ]/g, ' ').split(/\s+/).filter(Boolean)
+  if (words.length === 0) return null
+  const known = (w: string) => CONFIRM_WORDS.has(w) || CANCEL_WORDS.has(w) || FILLER_WORDS.has(w)
+  if (!words.every(known)) return null
+
+  const cancels = words.some((w) => CANCEL_WORDS.has(w)) || /\bnever mind\b/.test(words.join(' '))
+  const confirms = words.some((w) => CONFIRM_WORDS.has(w))
+  if (cancels && !confirms) return 'cancel'
+  if (confirms && !cancels) return 'confirm'
+  return null // e.g. "yes cancel it": let Claude decide
+}
+
+// ─── Parsing Claude's output ──────────────────────────────────────────────────
+
+const oneOf = <T extends string>(value: unknown, allowed: readonly T[]): T | undefined =>
+  allowed.includes(value as T) ? (value as T) : undefined
+const text = (value: unknown): string | undefined =>
+  typeof value === 'string' && value.trim() ? value.trim() : undefined
+
+/** Keep only well-formed fields from the tool input. */
+function toDelta(raw: Record<string, unknown>): FieldDelta {
+  const delta: FieldDelta = {
+    serviceType: oneOf(raw.serviceType, ['ride', 'package'] as const),
+    pickupAddress: text(raw.pickupAddress),
+    dropoffAddress: text(raw.dropoffAddress),
+    passengerCount:
+      Number.isInteger(raw.passengerCount) && (raw.passengerCount as number) >= 1 && (raw.passengerCount as number) <= 6
+        ? (raw.passengerCount as number)
+        : undefined,
+    packageSize: oneOf(raw.packageSize, ['small', 'large'] as const),
+    fragile: typeof raw.fragile === 'boolean' ? raw.fragile : undefined,
+    recipientName: text(raw.recipientName),
+    paymentMethod: oneOf(raw.paymentMethod, ['cash', 'etransfer'] as const),
+    confirmationIntent: oneOf(raw.confirmationIntent, ['confirm', 'cancel', 'correction'] as const),
   }
-}
 
-// ─── Confirmation intent patterns ─────────────────────────────────────────────
-
-const CONFIRM_KEYWORDS = ['yes', 'yep', 'yeah', 'sure', 'confirm', 'book', 'ok', 'okay', 'perfect']
-const CANCEL_KEYWORDS = ['no', 'cancel', 'nevermind', 'never mind', 'nope']
-const CORRECTION_KEYWORDS = ['change', 'wrong', 'correct', 'fix', 'update']
-
-// ─── Required fields by service type ──────────────────────────────────────────
-
-const REQUIRED_FIELDS: Record<ServiceType, (keyof Omit<ConversationState, 'customerPhone' | 'stage' | 'updatedAt' | 'pickupLat' | 'pickupLng' | 'dropoffLat' | 'dropoffLng' | 'notes' | 'fareResult'>)[]> = {
-  ride: ['serviceType', 'pickupAddress', 'dropoffAddress', 'passengerCount', 'paymentMethod'],
-  package: ['serviceType', 'pickupAddress', 'dropoffAddress', 'packageSize', 'recipientName', 'paymentMethod']
-}
-
-// ─── Helper: detect landmark in address ───────────────────────────────────────
-// Uses longest-match so "island airport" beats "airport", "billy bishop airport"
-// beats "airport", etc.
-
-function detectLandmark(address: string): { landmarkId: string } | null {
-  if (!address) return null
-
-  const normalized = address.toLowerCase()
-  let bestMatch: { landmarkId: string } | null = null
-  let bestKeywordLength = 0
-
-  for (const { keywords, landmarkId } of Object.values(LANDMARK_PATTERNS)) {
-    for (const kw of keywords) {
-      if (normalized.includes(kw) && kw.length > bestKeywordLength) {
-        bestMatch = { landmarkId }
-        bestKeywordLength = kw.length
-      }
+  // Flag an ambiguous landmark among the addresses given in this message (pickup first).
+  for (const field of ['pickup', 'dropoff'] as const) {
+    const address = field === 'pickup' ? delta.pickupAddress : delta.dropoffAddress
+    const landmark = address ? findLandmark(address) : null
+    if (landmark) {
+      Object.assign(delta, { needsDisambiguation: true, disambiguationField: field, landmarkId: landmark.id })
+      break
     }
   }
 
-  return bestMatch
-}
-
-// ─── Helper: detect confirmation intent ───────────────────────────────────────
-
-function detectConfirmationIntent(
-  message: string
-): 'confirm' | 'cancel' | 'correction' | null {
-  const normalized = message.toLowerCase().trim()
-
-  if (CONFIRM_KEYWORDS.some((kw) => normalized.includes(kw))) {
-    // But check if it's not a negation like "no, but yes..." → fallback to Claude
-    if (!CANCEL_KEYWORDS.some((kw) => normalized.startsWith(kw))) {
-      return 'confirm'
-    }
-  }
-
-  if (CANCEL_KEYWORDS.some((kw) => normalized.startsWith(kw))) {
-    return 'cancel'
-  }
-
-  if (CORRECTION_KEYWORDS.some((kw) => normalized.includes(kw))) {
-    return 'correction'
-  }
-
-  return null
-}
-
-// ─── Helper: merge extracted fields with conversation state ──────────────────
-
-function mergeWithConversation(
-  extracted: Record<string, unknown>,
-  convo: ConversationState
-): Partial<ConversationState> {
-  const merged: Partial<ConversationState> = { ...convo }
-
-  if (extracted.serviceType) merged.serviceType = extracted.serviceType as ServiceType
-  if (extracted.pickupAddress) merged.pickupAddress = extracted.pickupAddress as string
-  if (extracted.dropoffAddress) merged.dropoffAddress = extracted.dropoffAddress as string
-  if (extracted.passengerCount !== undefined && extracted.passengerCount !== null) {
-    merged.passengerCount = extracted.passengerCount as number
-  }
-  if (extracted.packageSize) merged.packageSize = extracted.packageSize as PackageSize
-  if (extracted.fragile !== undefined && extracted.fragile !== null) {
-    merged.fragile = extracted.fragile as boolean
-  }
-  if (extracted.recipientName) merged.recipientName = extracted.recipientName as string
-  if (extracted.paymentMethod) merged.paymentMethod = extracted.paymentMethod as PaymentMethod
-
-  return merged
-}
-
-// ─── Helper: compute next prompt based on missing required fields ─────────────
-
-function computeNextPrompt(
-  merged: Partial<ConversationState>,
-  customerName?: string
-): string {
-  const serviceType = merged.serviceType
-
-  // If service type not yet known, ask for it
-  if (!serviceType) {
-    const greeting = customerName ? ` Hi ${customerName},` : ''
-    return `${greeting} are you looking for a ride or package delivery?`
-  }
-
-  const required = REQUIRED_FIELDS[serviceType]
-  for (const field of required) {
-    if (!merged[field]) {
-      // Return natural next question based on what's missing
-      switch (field) {
-        case 'pickupAddress':
-          return "Where are we picking up from?"
-        case 'dropoffAddress':
-          return "And where are we dropping off?"
-        case 'passengerCount':
-          return "How many passengers?"
-        case 'packageSize':
-          return "Is this a small or large package?"
-        case 'recipientName':
-          return "What's the recipient's name?"
-        case 'paymentMethod':
-          return "Will you be paying in cash or by e-transfer?"
-        default:
-          return "Got it. What else do you need?"
-      }
-    }
-  }
-
-  // All required fields present; ask for confirmation
-  return "Ready to confirm your booking?"
+  return Object.fromEntries(Object.entries(delta).filter(([, v]) => v !== undefined)) as FieldDelta
 }
 
 // ─── Main extraction function ─────────────────────────────────────────────────
 
+/** Read one message and return only what it changed. Returns {} if Claude is unavailable. */
 export async function extractIntent(
   message: string,
   convo: ConversationState,
   customerName?: string
-): Promise<IntentResult> {
-  // Quick confirmation check — short-circuits before any API call
-  const quickConfirm = detectConfirmationIntent(message)
-  if (quickConfirm) {
-    return {
-      confirmationIntent: quickConfirm,
-      nextPrompt: computeNextPrompt(convo, customerName)
-    }
+): Promise<FieldDelta> {
+  if (convo.stage === 'awaiting_confirm') {
+    const quick = quickConfirmation(message)
+    if (quick) return { confirmationIntent: quick }
   }
 
   try {
@@ -276,69 +167,17 @@ Current conversation state:
 
 Message: "${message}"
 
-The "Current stage" field tells you what the bot is currently waiting for — use it to interpret short replies like "1", "cash", "yes" in context. Extract only the fields that are present or clearly stated in the message. Preserve existing conversation state for fields not mentioned. Detect ambiguous landmarks in addresses.`
+The "Current stage" field tells you what the bot is currently waiting for — use it to interpret short replies like "1", "cash", "yes" in context. Return only the fields this message states or changes. Omit every field it doesn't mention — the current state above is context, not something to repeat.`
         }
       ]
     })
 
-    let extractedFields: Record<string, unknown> = {}
-    for (const block of response.content) {
-      const toolBlock = block as ToolUseBlock
-      if (toolBlock.type === 'tool_use' && toolBlock.name === 'extract_booking_fields') {
-        extractedFields = toolBlock.input as Record<string, unknown>
-        break
-      }
-    }
-
-    // Merge with conversation state
-    const merged = mergeWithConversation(extractedFields, convo)
-
-    // Check for landmark disambiguation needs
-    let needsDisambiguation = false
-    let disambiguationField: 'pickup' | 'dropoff' | undefined
-    let landmarkId: string | undefined
-
-    if (merged.pickupAddress) {
-      const landmark = detectLandmark(merged.pickupAddress)
-      if (landmark) {
-        needsDisambiguation = true
-        disambiguationField = 'pickup'
-        landmarkId = landmark.landmarkId
-      }
-    }
-
-    if (!needsDisambiguation && merged.dropoffAddress) {
-      const landmark = detectLandmark(merged.dropoffAddress)
-      if (landmark) {
-        needsDisambiguation = true
-        disambiguationField = 'dropoff'
-        landmarkId = landmark.landmarkId
-      }
-    }
-
-    // Compute next prompt based on what's missing
-    const nextPrompt = computeNextPrompt(merged, customerName)
-
-    return {
-      serviceType: merged.serviceType,
-      pickupAddress: merged.pickupAddress,
-      dropoffAddress: merged.dropoffAddress,
-      passengerCount: merged.passengerCount,
-      packageSize: merged.packageSize,
-      fragile: merged.fragile,
-      recipientName: merged.recipientName,
-      paymentMethod: merged.paymentMethod,
-      needsDisambiguation,
-      disambiguationField,
-      landmarkId,
-      nextPrompt,
-      confirmationIntent: quickConfirm || undefined
-    }
+    const toolBlock = response.content.find(
+      (block): block is ToolUseBlock => block.type === 'tool_use' && block.name === 'extract_booking_fields'
+    )
+    return toolBlock ? toDelta(toolBlock.input as Record<string, unknown>) : {}
   } catch (error) {
-    // Graceful error fallback
     logger.error('Intent extraction error', {}, error)
-    return {
-      nextPrompt: "Sorry, I didn't catch that — could you try again?"
-    }
+    return {}
   }
 }

@@ -96,8 +96,14 @@ describe('findLandmark — Union Station', () => {
     expect(findLandmark('drop off at union')?.id).toBe('union_station')
   })
 
-  it('matches "go station"', () => {
-    expect(findLandmark('go station')?.id).toBe('union_station')
+  it('does not match other GO stations (PRO-80)', () => {
+    expect(findLandmark('Oakville GO station')).toBeNull()
+  })
+
+  it('matches whole words only (PRO-80)', () => {
+    expect(findLandmark('12 Porterfield Rd')).toBeNull()
+    expect(findLandmark('Airportview Crescent')).toBeNull()
+    expect(findLandmark('Reunion Ave')).toBeNull()
   })
 
   it('matches "via rail"', () => {
