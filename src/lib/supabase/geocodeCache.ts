@@ -1,5 +1,5 @@
 import { supabase } from './client'
-import type { GeocodeResult } from '@/lib/maps/client'
+import type { GeocodeResult } from '@/lib/maps/google'
 import { logger } from '@/lib/logger'
 
 const TTL_DAYS = 7
