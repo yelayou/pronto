@@ -7,8 +7,8 @@
  *
  * They pin the customer flow's behaviour. Written against the old handler
  * (PRO-76), they now run against decideTurn (conversation-scripts.test.ts).
- * Steps marked `bug` record current behaviour that is wrong; the bug-fix
- * issue (PRO-80) turns them into corrected expectations.
+ * A step marked `bug` records current behaviour that is wrong, with the issue
+ * that fixes it; the fix turns it into a corrected expectation.
  *
  * World every runner must provide:
  * - Clock: Tuesday 2026-12-08, 11:00 Toronto (normal fare hours).
@@ -196,13 +196,6 @@ export const CONVERSATION_SCRIPTS: ConversationScript[] = [
       },
       {
         say: "no it's just books",
-        reply: ['Is the package fragile?'],
-        stage: 'awaiting_recipient',
-        saved: { fragile: undefined },
-        bug: 'Starts with "no", so the keyword shortcut reads it as a cancel and Claude never sees it; the answer is ignored. Should record fragile: false (PRO-80).',
-      },
-      {
-        say: "it isn't fragile",
         claude: { fragile: false },
         reply: ["What's the *recipient's name*?"],
         stage: 'awaiting_recipient',
@@ -243,6 +236,25 @@ export const CONVERSATION_SCRIPTS: ConversationScript[] = [
         saved: { serviceType: undefined, pickupAddress: undefined },
       },
       { say: 'hi', reply: [SERVICE_MENU], stage: 'awaiting_service' },
+    ],
+  },
+
+  {
+    name: 'at confirmation, "no" with a change is a change, and "no thanks" cancels',
+    world: { customerName: 'Ana', conversation: RIDE_AWAITING_CONFIRM },
+    steps: [
+      {
+        say: 'no, the pickup is 10 Bay St',
+        claude: { pickupAddress: '10 Bay St' },
+        reply: ['from *10 Bay St* to *456 Bloor St W*', RIDE_FARE_RANGE],
+        stage: 'awaiting_confirm',
+        saved: { pickupAddress: '10 Bay St' },
+      },
+      {
+        say: 'No thanks!',
+        reply: ['Booking cancelled.'],
+        stage: 'idle',
+      },
     ],
   },
 
@@ -483,44 +495,63 @@ export const CONVERSATION_SCRIPTS: ConversationScript[] = [
   },
 
   {
-    name: 'a change at confirmation is ignored',
+    name: 'a change at confirmation re-prices the booking',
     world: { customerName: 'Ana', conversation: RIDE_AWAITING_CONFIRM },
     steps: [
       {
         say: 'drop-off is 200 Front St W actually',
         claude: { dropoffAddress: '200 Front St W' },
-        reply: ['to *456 Bloor St W*', 'Does that look right?'],
+        reply: ['to *200 Front St W*', RIDE_FARE_RANGE, 'Does that look right?'],
         stage: 'awaiting_confirm',
-        saved: { dropoffAddress: '456 Bloor St W' },
-        bug: 'Claude extracts the new drop-off but returns no confirmation intent, so the handler re-shows the old summary. Should re-price with 200 Front St W (PRO-80).',
+        saved: { dropoffAddress: '200 Front St W' },
       },
       {
-        say: 'change the drop-off to 200 Front St W',
-        reply: ['to *456 Bloor St W*', 'Does that look right?'],
+        say: 'change the drop-off to 10 Bay St',
+        claude: { dropoffAddress: '10 Bay St', confirmationIntent: 'correction' },
+        reply: ['to *10 Bay St*', 'Does that look right?'],
         stage: 'awaiting_confirm',
-        saved: { dropoffAddress: '456 Bloor St W' },
-        bug: '"change" triggers the correction keyword shortcut, which skips Claude, so no new fields are extracted. Should re-price with 200 Front St W (PRO-80).',
+        saved: { dropoffAddress: '10 Bay St' },
+      },
+      {
+        say: 'I want to change something',
+        claude: { confirmationIntent: 'correction' },
+        reply: ['What would you like to change?'],
+        stage: 'awaiting_confirm',
+        saved: { dropoffAddress: '10 Bay St' },
+      },
+      {
+        say: 'yes please',
+        reply: ['✅ Booking *#1* submitted!'],
+        stage: 'confirmed',
+        booking: { dropoffAddress: '10 Bay St' },
       },
     ],
   },
 
   {
-    name: 'addresses misread as confirm/cancel keywords',
+    name: 'addresses containing confirm/cancel words are read as addresses',
     world: { customerName: 'Ana', conversation: { stage: 'awaiting_dropoff', serviceType: 'ride', pickupAddress: '123 Queen St W' } },
     steps: [
       {
         say: 'Brookfield Place',
-        reply: [DROPOFF_PROMPT],
-        stage: 'awaiting_dropoff',
-        saved: { dropoffAddress: undefined },
-        bug: '"Brookfield" contains "ok", so it is read as a confirmation and Claude never sees it. Should set the drop-off (PRO-80).',
+        claude: { dropoffAddress: 'Brookfield Place' },
+        reply: [PAX_PROMPT],
+        stage: 'awaiting_pax',
+        saved: { dropoffAddress: 'Brookfield Place' },
       },
       {
-        say: 'North York Centre',
-        reply: [DROPOFF_PROMPT],
-        stage: 'awaiting_dropoff',
-        saved: { dropoffAddress: undefined },
-        bug: '"North" starts with "no", so it is read as a cancel and Claude never sees it. Should set the drop-off (PRO-80).',
+        say: 'sorry, North York Centre',
+        claude: { dropoffAddress: 'North York Centre' },
+        reply: [PAX_PROMPT],
+        stage: 'awaiting_pax',
+        saved: { dropoffAddress: 'North York Centre' },
+      },
+      {
+        say: 'Oakville GO station',
+        claude: { dropoffAddress: 'Oakville GO station' },
+        reply: [PAX_PROMPT],
+        stage: 'awaiting_pax',
+        saved: { dropoffAddress: 'Oakville GO station', pendingLandmark: undefined },
       },
     ],
   },
