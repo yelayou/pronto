@@ -74,6 +74,8 @@ describe('assertValidTransition — valid transitions pass', () => {
     ['awaiting_payment', 'awaiting_dropoff'],   // drop-off couldn't be geocoded
     ['awaiting_confirm', 'awaiting_pickup'],    // corrected pickup couldn't be geocoded
     ['awaiting_landmark', 'awaiting_service'],  // terminal picked before the service
+    // PRO-96
+    ['awaiting_confirm', 'awaiting_landmark'],  // correction names a landmark
   ]
 
   for (const [from, to] of validCases) {
@@ -92,7 +94,6 @@ describe('assertValidTransition — invalid transitions throw', () => {
     ['awaiting_payment', 'awaiting_service'],   // service type is never cleared
     ['awaiting_payment', 'awaiting_name'],
     ['awaiting_confirm', 'awaiting_payment'],   // payment is never cleared
-    ['awaiting_confirm', 'awaiting_landmark'],  // no landmark question at confirmation
     ['awaiting_confirm', 'idle'],
     ['awaiting_pax', 'awaiting_service'],       // backward
     ['awaiting_name', 'awaiting_pickup'],       // skips awaiting_service

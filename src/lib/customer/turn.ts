@@ -206,17 +206,22 @@ async function fieldCollection(turn: Turn): Promise<TurnResult> {
 
   const delta = await resolvers.extractFields(input.body.trim(), convo, ctx.customer.name)
   const merged = applyDelta(convo, delta)
+  return askLandmark(turn, delta, merged) ?? advance(turn, merged)
+}
 
-  if (delta.needsDisambiguation && delta.disambiguationField && delta.landmarkId) {
-    const landmark = LANDMARKS[delta.landmarkId]
-    if (landmark) {
-      assertValidTransition(convo.stage, 'awaiting_landmark')
-      const pendingLandmark: PendingLandmark = { field: delta.disambiguationField, landmarkId: delta.landmarkId }
-      return save({ ...merged, stage: 'awaiting_landmark', pendingLandmark }, landmark.prompt)
-    }
-  }
+/**
+ * An address in this message names a landmark with several spots (Pearson,
+ * Union Station): ask which one before going on. Null when there's nothing to ask.
+ */
+function askLandmark({ convo }: Turn, delta: FieldDelta, merged: Draft): TurnResult | null {
+  if (!delta.needsDisambiguation || !delta.disambiguationField || !delta.landmarkId) return null
+  const landmark = LANDMARKS[delta.landmarkId]
+  if (!landmark) return null
 
-  return advance(turn, merged)
+  assertValidTransition(convo.stage, 'awaiting_landmark')
+  const pendingLandmark: PendingLandmark = { field: delta.disambiguationField, landmarkId: delta.landmarkId }
+  // Any earlier price was for the old address; the pick quotes again.
+  return save({ ...merged, stage: 'awaiting_landmark', pendingLandmark, fareResult: undefined }, landmark.prompt)
 }
 
 async function locationPin(turn: Turn, pin: LatLng): Promise<TurnResult> {
@@ -258,7 +263,11 @@ async function confirmation(turn: Turn): Promise<TurnResult> {
   const delta = await resolvers.extractFields(textOf(input).trim(), convo, ctx.customer.name)
 
   // Any new value is a change, whatever else the message says ("no, the pickup is 10 Bay St").
-  if (changesFields(delta)) return advance(turn, applyDelta(convo, delta))
+  // A landmark needs its spot picked first ("actually, pick me up at Pearson").
+  if (changesFields(delta)) {
+    const merged = applyDelta(convo, delta)
+    return askLandmark(turn, delta, merged) ?? advance(turn, merged)
+  }
 
   if (delta.confirmationIntent === 'cancel') {
     return { conversation: { kind: 'reset' }, replies: [`Booking cancelled. No problem — message us anytime to start a new one! 🙏`], effects: [] }
@@ -356,7 +365,7 @@ async function quote(turn: Turn, draft: Draft): Promise<TurnResult> {
   })
 
   assertValidTransition(turn.convo.stage, 'awaiting_confirm')
-  const updated: Draft = { ...convo, stage: 'awaiting_confirm', fareResult }
+  const updated: Draft = { ...convo, stage: 'awaiting_confirm', fareResult, pendingLandmark: undefined }
   return save(updated, `${buildProseSummary(updated)}\n\nDoes that look right? Say *yes* to confirm or let me know what to change.`)
 }
 
