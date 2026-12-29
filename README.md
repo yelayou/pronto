@@ -226,6 +226,7 @@ __tests__/
 └── unit/                  ← Pure function tests (Vitest)
 
 scripts/
+├── chat.ts                ← Local chat with the customer flow (npm run chat)
 └── smoke.ts               ← Post-deploy smoke tests
 
 supabase/
@@ -248,9 +249,21 @@ npm run test:watch     # watch mode
 npm run test:coverage  # coverage report
 npm run test:e2e       # E2E tests (Playwright, needs STAGING_URL)
 npm run smoke          # post-deploy smoke against /api/health (needs STAGING_URL)
+npm run chat           # chat with the customer flow in your terminal (see below)
 ```
 
 Do not mock Supabase or Twilio in unit tests — use MSW in integration tests instead.
+
+### Trying the customer flow locally (`npm run chat`)
+
+Type messages as a customer and see Pronto's replies, without WhatsApp, Supabase or a deploy. It runs the real conversation turn (`decideTurn`) with real Claude extraction and real Google Maps, and keeps the conversation in memory.
+
+- Needs `ANTHROPIC_API_KEY` in `.env.local`. `GOOGLE_MAPS_API_KEY` is optional: without it (or with `--fake-maps`), every address resolves and every route is 25 km / 30 min.
+- Commands: `/pin [lat,lng]`, `/state`, `/reset`, `/name [name]`, `/offduty`, `/help`, `/quit`.
+- `npm run chat -- --logs` also shows the app's info logs. Warnings and errors (e.g. a failed Claude call) always show.
+- Piped input works for quick repeatable checks: `printf 'hi\nSam\na ride\n' | npm run chat`.
+
+Fastest to slowest: unit tests and the scripted conversations (`npx vitest run conversation-scripts`, no network) → `npm run chat` (real Claude and Maps) → WhatsApp against staging (everything real).
 
 ---
 
