@@ -30,9 +30,11 @@ export class InvalidTransitionError extends Error {
  *    (→ awaiting_pickup / awaiting_dropoff).
  *  - A landmark answer can arrive before earlier questions were answered, so
  *    awaiting_landmark can exit to any collection stage.
+ *  - A correction at confirmation can name a landmark, so awaiting_confirm can
+ *    go to awaiting_landmark (PRO-96).
  * What it still forbids: entering awaiting_name or awaiting_service from the
- * middle of a booking, reaching confirmed except from awaiting_confirm,
- * leaving confirmed, and asking for a landmark at confirmation.
+ * middle of a booking, reaching confirmed except from awaiting_confirm, and
+ * leaving confirmed.
  */
 const DETAIL_STAGES: ConversationStage[] = [
   'awaiting_pax',
@@ -81,6 +83,7 @@ export const ALLOWED_TRANSITIONS: Record<ConversationStage, ConversationStage[]>
     'awaiting_pkg_size',
     'awaiting_recipient',
     'awaiting_confirm',
+    'awaiting_landmark',
     'confirmed',
   ],
   confirmed: [],

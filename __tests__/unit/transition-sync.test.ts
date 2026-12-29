@@ -9,7 +9,8 @@
  * How a turn can move, given the stored fields S at stage `from`:
  * - Fields only ever get added or replaced, never cleared, and the service
  *   type can switch. The turn moves to computeNextStage of the new fields T.
- * - At a collection stage, an address can name a landmark → awaiting_landmark.
+ * - An address can name a landmark → awaiting_landmark, at a collection stage
+ *   or in a correction at confirmation (PRO-96).
  * - When T is complete the turn quotes. If an address can't be geocoded it is
  *   cleared and asked for again; if routing fails the stage stays the same.
  * - awaiting_confirm moves only by confirming or by a correction (same rules).
@@ -84,7 +85,7 @@ function requiredTransitions(): Record<ConversationStage, Set<ConversationStage>
 
     for (const from of fromStages) {
       const add = (to: ConversationStage) => required[from].add(to)
-      if (from !== 'awaiting_confirm') add('awaiting_landmark')
+      add('awaiting_landmark')
 
       for (const t of states) {
         if (!canFollow(s, t)) continue

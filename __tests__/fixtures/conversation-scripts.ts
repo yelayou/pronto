@@ -259,6 +259,52 @@ export const CONVERSATION_SCRIPTS: ConversationScript[] = [
   },
 
   {
+    name: 'at confirmation, a pickup changed to a landmark asks which spot, then re-prices',
+    world: { customerName: 'Ana', conversation: RIDE_AWAITING_CONFIRM },
+    steps: [
+      {
+        say: 'actually, pick me up at the airport',
+        claude: { pickupAddress: 'the airport', confirmationIntent: 'correction' },
+        reply: ['Which terminal at Pearson?'],
+        stage: 'awaiting_landmark',
+        saved: { pendingLandmark: { field: 'pickup', landmarkId: 'pearson' }, fareResult: undefined },
+      },
+      {
+        say: '1',
+        reply: ['📍 Pickup set to *Terminal 1*', 'from *Terminal 1* to *456 Bloor St W*', RIDE_FARE_RANGE],
+        stage: 'awaiting_confirm',
+        saved: { pickupAddress: 'Terminal 1', pickupLat: TERMINAL_1.lat, pickupLng: TERMINAL_1.lng, pendingLandmark: undefined },
+      },
+      {
+        say: 'yes',
+        reply: ['✅ Booking *#1* submitted!'],
+        stage: 'confirmed',
+        booking: { pickupAddress: 'Terminal 1', dropoffAddress: '456 Bloor St W' },
+      },
+    ],
+  },
+
+  {
+    name: 'at confirmation, a drop-off changed to Union Station asks which entrance',
+    world: { customerName: 'Ana', conversation: RIDE_AWAITING_CONFIRM },
+    steps: [
+      {
+        say: 'drop me at Union Station instead',
+        claude: { dropoffAddress: 'Union Station' },
+        reply: [LANDMARKS.union_station.prompt],
+        stage: 'awaiting_landmark',
+        saved: { pendingLandmark: { field: 'dropoff', landmarkId: 'union_station' }, fareResult: undefined },
+      },
+      {
+        say: '2',
+        reply: [`📍 Drop-off set to *${UNION_BAY_ST.label}*`, `to *${UNION_BAY_ST.label}*`, RIDE_FARE_RANGE],
+        stage: 'awaiting_confirm',
+        saved: { dropoffAddress: UNION_BAY_ST.label, dropoffLat: UNION_BAY_ST.lat, dropoffLng: UNION_BAY_ST.lng },
+      },
+    ],
+  },
+
+  {
     name: 'ride to Pearson: the customer picks a terminal',
     world: { customerName: 'Ana', conversation: { stage: 'awaiting_service' } },
     steps: [
