@@ -37,7 +37,8 @@ export const LANDMARKS: Record<string, Landmark> = {
   union_station: {
     id: 'union_station',
     name: 'Union Station',
-    triggers: ['union station', 'union', 'go station', 'via rail', 'via rail station'],
+    // Not 'go station': every GO line has one (e.g. "Oakville GO station").
+    triggers: ['union station', 'union', 'via rail', 'via rail station'],
     prompt: 'Which entrance at Union Station?\n\n1️⃣ Front St entrance\n2️⃣ Bay St entrance\n3️⃣ GO/VIA concourse\n\nOr share your 📍 location pin.',
     options: [
       {
@@ -83,10 +84,10 @@ export const LANDMARKS: Record<string, Landmark> = {
 };
 
 /**
- * Returns the matching landmark if the text contains any trigger keyword, else null.
- * Uses longest-match to prefer specific triggers (e.g. "island airport" → Billy Bishop)
- * over shorter ones (e.g. "airport" → Pearson) when both could match.
- * For 'union', only matches if it appears as a standalone word (word-boundary check).
+ * Returns the landmark whose trigger appears in the text as whole words, else null.
+ * Whole words so "Brookfield" or "12 Porterfield Rd" don't match short triggers.
+ * Longest trigger wins, so "island airport" → Billy Bishop beats "airport" → Pearson.
+ * "union" still matches "123 Union Ave" on purpose: asking is safer than geocoding wrong.
  */
 export function findLandmark(text: string): Landmark | null {
   const lowerText = text.toLowerCase();
@@ -96,17 +97,8 @@ export function findLandmark(text: string): Landmark | null {
 
   for (const landmark of Object.values(LANDMARKS)) {
     for (const trigger of landmark.triggers) {
-      let matched = false;
-
-      if (trigger === 'union') {
-        // Special handling: match only as a whole word to avoid false positives on
-        // unrelated streets. "union station", "union", "at union" all qualify.
-        matched = /\bunion\b/.test(lowerText);
-      } else {
-        matched = lowerText.includes(trigger);
-      }
-
-      if (matched && trigger.length > bestTriggerLength) {
+      const escaped = trigger.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (new RegExp(`\\b${escaped}\\b`).test(lowerText) && trigger.length > bestTriggerLength) {
         bestMatch = landmark;
         bestTriggerLength = trigger.length;
       }

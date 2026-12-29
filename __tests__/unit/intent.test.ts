@@ -1,27 +1,18 @@
 /**
- * Unit tests for the NLU intent extraction module (PRT-63 / PRT-68 / PRT-69)
+ * Unit tests for field extraction (PRT-63 / PRT-68 / PRT-69, reworked in PRO-80).
  *
+ * extractIntent returns only what the current message changed (a FieldDelta).
  * The Anthropic SDK is mocked — no real API calls are made.
- * Quick confirmation/cancel/correction detection is tested without any mock
- * response setup because those code paths short-circuit before the API call.
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { ConversationState } from '@/types'
 
-// ─── Mock Anthropic SDK ───────────────────────────────────────────────────────
-// vi.hoisted ensures mockCreate is available inside the vi.mock factory
-// (vi.mock calls are hoisted above imports by Vitest).
-
 const mockCreate = vi.hoisted(() => vi.fn())
 
 vi.mock('@anthropic-ai/sdk', () => ({
   default: vi.fn(function () {
-    return {
-      messages: {
-        create: mockCreate,
-      },
-    }
+    return { messages: { create: mockCreate } }
   }),
 }))
 
@@ -29,121 +20,82 @@ import { extractIntent } from '@/lib/customer/intent'
 
 // ─── Fixtures ─────────────────────────────────────────────────────────────────
 
-const baseConvo: ConversationState = {
+const collecting: ConversationState = {
   customerPhone: '+14165550001',
-  stage: 'idle',
+  stage: 'awaiting_dropoff',
+  serviceType: 'ride',
+  pickupAddress: '123 King St W',
   updatedAt: new Date().toISOString(),
 }
 
-/** Helper: build a mocked tool_use response */
-function toolResponse(fields: Record<string, unknown>) {
-  return {
-    content: [
-      {
-        type: 'tool_use',
-        name: 'extract_booking_fields',
-        input: fields,
-      },
-    ],
-  }
+const atConfirm: ConversationState = {
+  ...collecting,
+  stage: 'awaiting_confirm',
+  dropoffAddress: '456 Queen St E',
+  passengerCount: 1,
+  paymentMethod: 'cash',
 }
 
-// ─── Quick intent detection (no API call) ─────────────────────────────────────
+function toolResponse(fields: Record<string, unknown>) {
+  return { content: [{ type: 'tool_use', name: 'extract_booking_fields', input: fields }] }
+}
 
-describe('extractIntent — quick confirmation detection', () => {
-  beforeEach(() => mockCreate.mockClear())
-
-  it('detects "yes" as confirm', async () => {
-    const result = await extractIntent('yes', baseConvo)
-    expect(result.confirmationIntent).toBe('confirm')
-    expect(mockCreate).not.toHaveBeenCalled()
-  })
-
-  it('detects "book it" as confirm', async () => {
-    const result = await extractIntent('book it', baseConvo)
-    expect(result.confirmationIntent).toBe('confirm')
-    expect(mockCreate).not.toHaveBeenCalled()
-  })
-
-  it('detects "yep" as confirm', async () => {
-    const result = await extractIntent('yep', baseConvo)
-    expect(result.confirmationIntent).toBe('confirm')
-    expect(mockCreate).not.toHaveBeenCalled()
-  })
-
-  it('detects "looks perfect" as confirm', async () => {
-    const result = await extractIntent('looks perfect', baseConvo)
-    expect(result.confirmationIntent).toBe('confirm')
-    expect(mockCreate).not.toHaveBeenCalled()
-  })
-
-  it('detects "no" as cancel', async () => {
-    const result = await extractIntent('no', baseConvo)
-    expect(result.confirmationIntent).toBe('cancel')
-    expect(mockCreate).not.toHaveBeenCalled()
-  })
-
-  it('detects "cancel" as cancel', async () => {
-    const result = await extractIntent('cancel', baseConvo)
-    expect(result.confirmationIntent).toBe('cancel')
-    expect(mockCreate).not.toHaveBeenCalled()
-  })
-
-  it('detects "nevermind" as cancel', async () => {
-    const result = await extractIntent('nevermind', baseConvo)
-    expect(result.confirmationIntent).toBe('cancel')
-    expect(mockCreate).not.toHaveBeenCalled()
-  })
-
-  it('detects "change the dropoff" as correction', async () => {
-    const result = await extractIntent('change the dropoff to Bloor', baseConvo)
-    expect(result.confirmationIntent).toBe('correction')
-    expect(mockCreate).not.toHaveBeenCalled()
-  })
-
-  it('detects "wrong address" as correction', async () => {
-    const result = await extractIntent('wrong address, fix the pickup', baseConvo)
-    expect(result.confirmationIntent).toBe('correction')
-    expect(mockCreate).not.toHaveBeenCalled()
-  })
-
-  it('returns a nextPrompt even for quick-confirm (based on convo state)', async () => {
-    const result = await extractIntent('yes', baseConvo)
-    expect(typeof result.nextPrompt).toBe('string')
-    expect(result.nextPrompt!.length).toBeGreaterThan(0)
-  })
+beforeEach(() => {
+  mockCreate.mockReset()
+  mockCreate.mockResolvedValue(toolResponse({}))
 })
 
-// ─── Field extraction via mocked API ─────────────────────────────────────────
+// ─── Confirm/cancel shortcut ──────────────────────────────────────────────────
 
-describe('extractIntent — field extraction', () => {
-  beforeEach(() => mockCreate.mockClear())
+describe('extractIntent — confirm/cancel shortcut at confirmation', () => {
+  it.each(['yes', 'Yes please!', 'yep', 'book it', 'looks perfect', 'ok go ahead', 'confirm'])(
+    '"%s" confirms without calling Claude',
+    async (message) => {
+      expect(await extractIntent(message, atConfirm)).toEqual({ confirmationIntent: 'confirm' })
+      expect(mockCreate).not.toHaveBeenCalled()
+    }
+  )
 
-  it('extracts all ride booking fields from a single message', async () => {
-    mockCreate.mockResolvedValue(
-      toolResponse({
-        serviceType: 'ride',
-        pickupAddress: '123 King St W, Toronto',
-        dropoffAddress: '456 Queen St E, Toronto',
-        passengerCount: 2,
-        paymentMethod: 'cash',
-      })
-    )
+  it.each(['no', 'No thanks!', 'cancel', 'nevermind', 'never mind', 'nope, cancel it'])(
+    '"%s" cancels without calling Claude',
+    async (message) => {
+      expect(await extractIntent(message, atConfirm)).toEqual({ confirmationIntent: 'cancel' })
+      expect(mockCreate).not.toHaveBeenCalled()
+    }
+  )
 
-    const result = await extractIntent(
-      'ride from 123 King to 456 Queen, 2 people, cash',
-      baseConvo
-    )
-
-    expect(result.serviceType).toBe('ride')
-    expect(result.pickupAddress).toBe('123 King St W, Toronto')
-    expect(result.dropoffAddress).toBe('456 Queen St E, Toronto')
-    expect(result.passengerCount).toBe(2)
-    expect(result.paymentMethod).toBe('cash')
-    expect(mockCreate).toHaveBeenCalledOnce()
+  it('sends a confirm/cancel word with anything else to Claude', async () => {
+    mockCreate.mockResolvedValue(toolResponse({ pickupAddress: '10 Bay St' }))
+    expect(await extractIntent('no, the pickup is 10 Bay St', atConfirm)).toEqual({ pickupAddress: '10 Bay St' })
+    expect(mockCreate).toHaveBeenCalledTimes(1)
   })
 
-  it('extracts package delivery fields', async () => {
+  it('sends correction words to Claude so the new value is extracted', async () => {
+    mockCreate.mockResolvedValue(toolResponse({ dropoffAddress: '789 Bloor St W', confirmationIntent: 'correction' }))
+    expect(await extractIntent('change the drop-off to 789 Bloor', atConfirm)).toEqual({
+      dropoffAddress: '789 Bloor St W',
+      confirmationIntent: 'correction',
+    })
+  })
+
+  it.each(['yes', 'no', 'Brookfield Place', 'North York Centre'])(
+    'never shortcuts outside confirmation ("%s" goes to Claude)',
+    async (message) => {
+      await extractIntent(message, collecting)
+      expect(mockCreate).toHaveBeenCalledTimes(1)
+    }
+  )
+})
+
+// ─── Field extraction ─────────────────────────────────────────────────────────
+
+describe('extractIntent — returns only what the message changed', () => {
+  it('returns the extracted fields and nothing from the stored conversation', async () => {
+    mockCreate.mockResolvedValue(toolResponse({ dropoffAddress: '789 Bloor St W' }))
+    expect(await extractIntent('drop me at 789 Bloor', collecting)).toEqual({ dropoffAddress: '789 Bloor St W' })
+  })
+
+  it('extracts every field from one message', async () => {
     mockCreate.mockResolvedValue(
       toolResponse({
         serviceType: 'package',
@@ -155,198 +107,82 @@ describe('extractIntent — field extraction', () => {
         paymentMethod: 'etransfer',
       })
     )
-
-    const result = await extractIntent('package from 10 Bay to 200 Bloor, small, fragile, James, e-transfer', baseConvo)
-
-    expect(result.serviceType).toBe('package')
-    expect(result.packageSize).toBe('small')
-    expect(result.fragile).toBe(true)
-    expect(result.recipientName).toBe('James')
-    expect(result.paymentMethod).toBe('etransfer')
+    expect(await extractIntent('package from 10 Bay to 200 Bloor, small, fragile, for James, e-transfer', collecting)).toEqual({
+      serviceType: 'package',
+      pickupAddress: '10 Bay St',
+      dropoffAddress: '200 Bloor St W',
+      packageSize: 'small',
+      fragile: true,
+      recipientName: 'James',
+      paymentMethod: 'etransfer',
+    })
   })
 
-  it('preserves existing convo fields not mentioned in the message', async () => {
-    mockCreate.mockResolvedValue(
-      toolResponse({
-        dropoffAddress: '789 Bloor St W',
-      })
-    )
-
-    const convoWithPickup: ConversationState = {
-      ...baseConvo,
-      serviceType: 'ride',
-      pickupAddress: '123 King St W',
-      stage: 'awaiting_dropoff',
-    }
-
-    const result = await extractIntent('drop me at 789 Bloor', convoWithPickup)
-
-    expect(result.pickupAddress).toBe('123 King St W')   // preserved
-    expect(result.dropoffAddress).toBe('789 Bloor St W') // new
-    expect(result.serviceType).toBe('ride')              // preserved
+  it('keeps false and numeric answers', async () => {
+    mockCreate.mockResolvedValue(toolResponse({ fragile: false, passengerCount: 2 }))
+    expect(await extractIntent("not fragile, 2 of us", collecting)).toEqual({ fragile: false, passengerCount: 2 })
   })
 
-  it('overwrites an existing field when the customer provides a new value', async () => {
+  it('drops values outside the schema', async () => {
     mockCreate.mockResolvedValue(
-      toolResponse({
-        pickupAddress: '999 Spadina Ave',
-      })
+      toolResponse({ serviceType: 'boat', passengerCount: 0, packageSize: 'huge', paymentMethod: 'bitcoin', pickupAddress: '  ' })
     )
+    expect(await extractIntent('a boat for 0 people', collecting)).toEqual({})
+  })
 
-    const convoWithPickup: ConversationState = {
-      ...baseConvo,
-      serviceType: 'ride',
-      pickupAddress: '123 King St W',
-      stage: 'awaiting_dropoff',
-    }
-
-    const result = await extractIntent('actually pickup from 999 Spadina', convoWithPickup)
-    expect(result.pickupAddress).toBe('999 Spadina Ave')
+  it('passes through a confirmation intent from Claude', async () => {
+    mockCreate.mockResolvedValue(toolResponse({ confirmationIntent: 'confirm' }))
+    expect(await extractIntent('that all looks right to me, thank you', atConfirm)).toEqual({ confirmationIntent: 'confirm' })
   })
 })
 
-// ─── Landmark disambiguation ──────────────────────────────────────────────────
+// ─── Landmarks ────────────────────────────────────────────────────────────────
 
 describe('extractIntent — landmark disambiguation', () => {
-  beforeEach(() => mockCreate.mockClear())
-
-  it('sets needsDisambiguation=true when pickup is Pearson', async () => {
-    mockCreate.mockResolvedValue(
-      toolResponse({
-        serviceType: 'ride',
-        pickupAddress: 'airport',
-        dropoffAddress: '100 Front St',
-        paymentMethod: 'cash',
-      })
-    )
-
-    const result = await extractIntent('ride from airport to 100 Front St, cash', baseConvo)
-
-    expect(result.needsDisambiguation).toBe(true)
-    expect(result.disambiguationField).toBe('pickup')
-    expect(result.landmarkId).toBe('pearson')
+  it.each([
+    ['airport', 'pearson'],
+    ['Union Station', 'union_station'],
+    ['billy bishop airport', 'billy_bishop'],
+  ])('flags a new pickup at "%s" as %s', async (address, landmarkId) => {
+    mockCreate.mockResolvedValue(toolResponse({ pickupAddress: address }))
+    expect(await extractIntent(`from ${address}`, collecting)).toMatchObject({
+      needsDisambiguation: true,
+      disambiguationField: 'pickup',
+      landmarkId,
+    })
   })
 
-  it('sets needsDisambiguation=true when dropoff is Union Station', async () => {
-    mockCreate.mockResolvedValue(
-      toolResponse({
-        serviceType: 'ride',
-        pickupAddress: '123 Main St',
-        dropoffAddress: 'union station',
-        passengerCount: 1,
-        paymentMethod: 'cash',
-      })
-    )
-
-    const result = await extractIntent('ride from 123 Main to union station, 1 pax, cash', baseConvo)
-
-    expect(result.needsDisambiguation).toBe(true)
-    expect(result.disambiguationField).toBe('dropoff')
-    expect(result.landmarkId).toBe('union_station')
+  it('flags a new drop-off', async () => {
+    mockCreate.mockResolvedValue(toolResponse({ dropoffAddress: 'Pearson' }))
+    expect(await extractIntent('to pearson', collecting)).toMatchObject({ disambiguationField: 'dropoff', landmarkId: 'pearson' })
   })
 
-  it('sets needsDisambiguation=true when dropoff is Billy Bishop', async () => {
-    mockCreate.mockResolvedValue(
-      toolResponse({
-        serviceType: 'ride',
-        pickupAddress: '50 King St W',
-        dropoffAddress: 'billy bishop airport',
-        paymentMethod: 'etransfer',
-      })
-    )
-
-    const result = await extractIntent('ride from 50 King to billy bishop, e-transfer', baseConvo)
-
-    expect(result.needsDisambiguation).toBe(true)
-    expect(result.landmarkId).toBe('billy_bishop')
+  it('only checks addresses given in this message', async () => {
+    mockCreate.mockResolvedValue(toolResponse({ passengerCount: 1 }))
+    const result = await extractIntent('just me', { ...collecting, pickupAddress: 'the airport' })
+    expect(result.needsDisambiguation).toBeUndefined()
   })
 
-  it('does NOT set needsDisambiguation for a non-landmark address', async () => {
-    mockCreate.mockResolvedValue(
-      toolResponse({
-        serviceType: 'ride',
-        pickupAddress: '123 King St W',
-        dropoffAddress: '456 Queen St E',
-        passengerCount: 2,
-        paymentMethod: 'cash',
-      })
-    )
-
-    const result = await extractIntent('ride from 123 King to 456 Queen, 2 pax, cash', baseConvo)
-
-    expect(result.needsDisambiguation).toBeFalsy()
-    expect(result.disambiguationField).toBeUndefined()
-    expect(result.landmarkId).toBeUndefined()
-  })
-})
-
-// ─── nextPrompt guidance ──────────────────────────────────────────────────────
-
-describe('extractIntent — nextPrompt', () => {
-  beforeEach(() => mockCreate.mockClear())
-
-  it('asks "ride or package?" when no service type is known', async () => {
-    mockCreate.mockResolvedValue(toolResponse({}))
-    const result = await extractIntent('hi', baseConvo)
-    expect(result.nextPrompt).toMatch(/ride or package/i)
-  })
-
-  it('asks for pickup when service type is known but pickup is missing', async () => {
-    mockCreate.mockResolvedValue(toolResponse({ serviceType: 'ride' }))
-    const result = await extractIntent('I need a ride', baseConvo)
-    expect(result.nextPrompt).toMatch(/pick.*up|where.*pick/i)
-  })
-
-  it('asks for passenger count when ride has pickup+dropoff but no pax count', async () => {
-    mockCreate.mockResolvedValue(toolResponse({}))
-
-    const convo: ConversationState = {
-      ...baseConvo,
-      serviceType: 'ride',
-      pickupAddress: '123 King St',
-      dropoffAddress: '456 Queen St',
-      stage: 'awaiting_pax',
+  it.each(['456 Queen St E', 'Oakville GO station', '12 Porterfield Rd', 'Airportview Crescent'])(
+    'does not flag "%s"',
+    async (address) => {
+      mockCreate.mockResolvedValue(toolResponse({ dropoffAddress: address }))
+      const result = await extractIntent(address, collecting)
+      expect(result).toEqual({ dropoffAddress: address })
     }
-
-    const result = await extractIntent('2 people', convo)
-    // The quick-confirm didn't fire, so API is called.
-    // nextPrompt should ask about passengers or payment (depending on what's still missing)
-    expect(typeof result.nextPrompt).toBe('string')
-  })
-
-  it('includes customer name in the service-type prompt when provided', async () => {
-    mockCreate.mockResolvedValue(toolResponse({}))
-    const result = await extractIntent('hello', baseConvo, 'Amir')
-    expect(result.nextPrompt).toMatch(/amir|ride or package/i)
-  })
+  )
 })
 
-// ─── Error handling ───────────────────────────────────────────────────────────
+// ─── Errors ───────────────────────────────────────────────────────────────────
 
-describe('extractIntent — error handling', () => {
-  beforeEach(() => mockCreate.mockClear())
-
-  it('returns a fallback prompt when the API response is malformed', async () => {
-    // Suppress console.error — extractIntent logs errors in the catch block.
-    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
-
-    // Return null for content so `for (const block of response.content)` throws
-    // a TypeError inside extractIntent's try block. Using mockResolvedValue (not
-    // a synchronous throw) avoids a Vitest 1.6 quirk where synchronous mock
-    // throws are intercepted at the process level before the async try-catch runs.
-    mockCreate.mockResolvedValue({ content: null })
-
-    const result = await extractIntent('need a ride please', baseConvo)
-    expect(result.nextPrompt).toMatch(/sorry|try again/i)
-
-    consoleSpy.mockRestore()
+describe('extractIntent — errors', () => {
+  it('returns no fields when the API call fails', async () => {
+    mockCreate.mockRejectedValue(new Error('overloaded'))
+    expect(await extractIntent('need a ride please', collecting)).toEqual({})
   })
 
-  it('handles empty tool_use response gracefully', async () => {
+  it('returns no fields when the response has no tool call', async () => {
     mockCreate.mockResolvedValue({ content: [] })
-
-    const result = await extractIntent('ride please', baseConvo)
-    // No extracted fields, but should still return a valid result
-    expect(typeof result.nextPrompt).toBe('string')
+    expect(await extractIntent('ride please', collecting)).toEqual({})
   })
 })

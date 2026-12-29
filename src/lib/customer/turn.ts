@@ -16,6 +16,7 @@ import type {
   ConversationStage,
   ConversationState,
   FareResult,
+  FieldDelta,
   PackageSize,
   PaymentMethod,
   PendingLandmark,
@@ -32,21 +33,7 @@ import { logger, maskPhone } from '@/lib/logger'
 
 // ─── Interface ────────────────────────────────────────────────────────────────
 
-/** What the parser (Claude) extracted from one message. */
-export interface FieldDelta {
-  serviceType?: ServiceType
-  pickupAddress?: string
-  dropoffAddress?: string
-  passengerCount?: number
-  packageSize?: PackageSize
-  fragile?: boolean
-  recipientName?: string
-  paymentMethod?: PaymentMethod
-  needsDisambiguation?: boolean
-  disambiguationField?: 'pickup' | 'dropoff'
-  landmarkId?: string
-  confirmationIntent?: 'confirm' | 'cancel' | 'correction'
-}
+export type { FieldDelta }
 
 export interface LatLng {
   lat: number
@@ -265,10 +252,13 @@ async function advance(turn: Turn, draft: Draft, label?: string): Promise<TurnRe
   return result
 }
 
-/** The summary is showing: confirm, cancel, correct, or re-show it. */
+/** The summary is showing: change it, cancel, confirm, or show it again. */
 async function confirmation(turn: Turn): Promise<TurnResult> {
   const { ctx, convo, input, resolvers } = turn
   const delta = await resolvers.extractFields(textOf(input).trim(), convo, ctx.customer.name)
+
+  // Any new value is a change, whatever else the message says ("no, the pickup is 10 Bay St").
+  if (changesFields(delta)) return advance(turn, applyDelta(convo, delta))
 
   if (delta.confirmationIntent === 'cancel') {
     return { conversation: { kind: 'reset' }, replies: [`Booking cancelled. No problem — message us anytime to start a new one! 🙏`], effects: [] }
@@ -281,14 +271,14 @@ async function confirmation(turn: Turn): Promise<TurnResult> {
     return {
       conversation: { kind: 'save', state: { ...convo, stage: 'confirmed' } },
       replies: [],
-      effects: [{ kind: 'submitBooking', booking: { ...convo, fareResult: convo.fareResult! } }],
+      effects: [{ kind: 'submitBooking', booking: { ...convo, fareResult: convo.fareResult } }],
     }
   }
 
-  // A correction can switch service type and leave a question unanswered, so it goes through advance().
-  if (delta.confirmationIntent === 'correction') return advance(turn, applyDelta(convo, delta))
+  if (delta.confirmationIntent === 'correction') {
+    return keep(`No problem! What would you like to change? Just send the new detail, like a different pickup or drop-off address.`)
+  }
 
-  // PRO-80: fields extracted without a confirmation intent are ignored here.
   return keep(`${buildProseSummary(convo)}\n\nDoes that look right? Just say *yes* to confirm or let me know what to change.`)
 }
 
@@ -393,6 +383,21 @@ export function computeNextStage(convo: Partial<Draft>): ConversationStage {
 function isExpired(convo: ConversationState, now: Date): boolean {
   // A missing expiresAt is treated as valid (legacy rows before PRT-34).
   return !!convo.expiresAt && new Date(convo.expiresAt) < now
+}
+
+const DELTA_FIELDS = [
+  'serviceType',
+  'pickupAddress',
+  'dropoffAddress',
+  'passengerCount',
+  'packageSize',
+  'fragile',
+  'recipientName',
+  'paymentMethod',
+] as const
+
+function changesFields(delta: FieldDelta): boolean {
+  return DELTA_FIELDS.some((field) => delta[field] !== undefined)
 }
 
 function applyDelta(convo: Draft, delta: FieldDelta): Draft {
