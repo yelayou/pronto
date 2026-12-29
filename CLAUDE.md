@@ -45,7 +45,7 @@ Label each issue `Feature`, `Improvement`, or `Bug` (defects and regressions). U
 3. Move it to **In Review** when the PR is open
 4. Move it to **Done** once the change is deployed and staging smoke tests pass
 
-This applies to everything (features, refactors, dependency upgrades, config, bug fixes) except one-line typo fixes in comments or docs. Production deploys are manual (`production.yml`, type `DEPLOY`).
+This applies to everything (features, refactors, dependency upgrades, config, bug fixes) except one-line typo fixes in comments or docs, and Dependabot PRs. Merge a Dependabot PR once CI passes, with no Linear issue; dependency upgrades you make by hand still need one. Production deploys are manual (`production.yml`, type `DEPLOY`).
 
 **Old Jira keys:** commits before November 2026 reference Jira keys (`PRT-…`). Migrated issues map as **PRT-N → PRO-(N−8)**, e.g. PRT-76 → PRO-68. The Jira epics PRT-5–12 became the eight projects above. Linear keys briefly used the `SOL-` prefix in November 2026; `SOL-N` and `PRO-N` are the same issue. The `PRT-…` keys in code comments are historical; leave them.
 
