@@ -1,5 +1,7 @@
 # Database choice for Pronto: stay on Supabase or move?
 
+**Decided 2026-12-30: stay on Supabase.** See [ADR 0001](../adr/0001-stay-on-supabase.md).
+
 Researched 2026-12-29. All prices are in USD and were read on that date from the vendor's own pages. Prices change, so check them again before you act on them. Source keys like [S1] point to the [Sources](#8-sources) list.
 
 ---
