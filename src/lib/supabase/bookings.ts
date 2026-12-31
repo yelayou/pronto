@@ -1,4 +1,5 @@
 import { supabase } from './client'
+import { ConversationVersionError, nextExpiresAt } from './conversations'
 import type { BookingRecord, BookingStatus, ServiceType, PaymentMethod, PackageSize, FareResult } from '@/types'
 
 const TABLE = 'bookings'
@@ -99,37 +100,68 @@ export async function getActiveBooking(): Promise<BookingRecord | null> {
 /**
  * Create a new booking from a completed customer conversation.
  * queue_number is assigned automatically by a Supabase sequence.
+ *
+ * The customer flow uses submitBooking instead, which also confirms the
+ * conversation in the same transaction.
  */
 export async function createBooking(
   input: CreateBookingInput
 ): Promise<BookingRecord> {
   const { data, error } = await supabase
     .from(TABLE)
-    .insert({
-      customer_phone: input.customerPhone,
-      service_type: input.serviceType,
-      pickup_address: input.pickupAddress,
-      pickup_lat: input.pickupLat ?? null,
-      pickup_lng: input.pickupLng ?? null,
-      dropoff_address: input.dropoffAddress,
-      dropoff_lat: input.dropoffLat ?? null,
-      dropoff_lng: input.dropoffLng ?? null,
-      fare: input.fare,
-      fare_breakdown: input.fareBreakdown,
-      payment_method: input.paymentMethod,
-      passenger_count: input.passengerCount ?? null,
-      package_size: input.packageSize ?? null,
-      fragile: input.fragile ?? false,
-      recipient_name: input.recipientName ?? null,
-      notes: input.notes ?? null,
-      status: 'pending',
-      dispatcher_notified: false,
-    })
+    .insert({ ...bookingToRow(input), status: 'pending', dispatcher_notified: false })
     .select()
     .single()
 
   if (error) throw new Error(`Failed to create booking: ${error.message}`, { cause: error })
   return rowToBooking(data)
+}
+
+/**
+ * Confirm the customer's conversation and create the booking in one
+ * transaction (the submit_booking SQL function, PRO-79).
+ *
+ * @param expectedVersion  The conversation version the confirming turn loaded.
+ * @throws ConversationVersionError if the conversation changed since (a
+ *   concurrent message won): nothing was written, so no booking exists.
+ */
+export async function submitBooking(
+  input: CreateBookingInput,
+  expectedVersion: number
+): Promise<BookingRecord> {
+  const { customer_phone, ...booking } = bookingToRow(input)
+  const { data, error } = await supabase.rpc('submit_booking', {
+    p_customer_phone: customer_phone,
+    p_expected_version: expectedVersion,
+    p_expires_at: nextExpiresAt(),
+    p_booking: booking,
+  })
+
+  if (error) throw new Error(`Failed to submit booking: ${error.message}`, { cause: error })
+  const rows = (data ?? []) as Record<string, unknown>[]
+  if (rows.length === 0) throw new ConversationVersionError(input.customerPhone)
+  return rowToBooking(rows[0])
+}
+
+function bookingToRow(input: CreateBookingInput) {
+  return {
+    customer_phone: input.customerPhone,
+    service_type: input.serviceType,
+    pickup_address: input.pickupAddress,
+    pickup_lat: input.pickupLat ?? null,
+    pickup_lng: input.pickupLng ?? null,
+    dropoff_address: input.dropoffAddress,
+    dropoff_lat: input.dropoffLat ?? null,
+    dropoff_lng: input.dropoffLng ?? null,
+    fare: input.fare,
+    fare_breakdown: input.fareBreakdown,
+    payment_method: input.paymentMethod,
+    passenger_count: input.passengerCount ?? null,
+    package_size: input.packageSize ?? null,
+    fragile: input.fragile ?? false,
+    recipient_name: input.recipientName ?? null,
+    notes: input.notes ?? null,
+  }
 }
 
 /**

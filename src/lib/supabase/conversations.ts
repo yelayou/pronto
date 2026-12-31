@@ -10,7 +10,7 @@ function getTtlHours(): number {
   return isNaN(parsed) || parsed <= 0 ? 2 : parsed
 }
 
-function nextExpiresAt(): string {
+export function nextExpiresAt(): string {
   return new Date(Date.now() + getTtlHours() * 60 * 60 * 1000).toISOString()
 }
 
