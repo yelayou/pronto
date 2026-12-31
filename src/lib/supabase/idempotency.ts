@@ -51,3 +51,13 @@ export async function deduplicateMessage(messageSid: string): Promise<boolean> {
   logger.error('Failed to insert MessageSid', { messageId: messageSid }, error)
   return false
 }
+
+/**
+ * Give up the claim on a MessageSid so a retried delivery is processed
+ * instead of being dropped as a duplicate (PRO-82). Only call this when
+ * nothing the message did has been written. Throws if the delete fails.
+ */
+export async function releaseMessage(messageSid: string): Promise<void> {
+  const { error } = await supabase.from(TABLE).delete().eq('message_sid', messageSid)
+  if (error) throw new Error(`Failed to release MessageSid: ${error.message}`, { cause: error })
+}

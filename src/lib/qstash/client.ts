@@ -15,6 +15,13 @@ import { logger } from '@/lib/logger'
 // ─── Enqueue ──────────────────────────────────────────────────────────────────
 
 /**
+ * How many times QStash re-delivers a failed job. Set on every publish so the
+ * worker knows when it's handling the last attempt: QStash sends the count so
+ * far (Upstash-Retried, 0 on first delivery) but not the maximum (PRO-82).
+ */
+export const QSTASH_RETRIES = 3
+
+/**
  * Returns true when QStash async processing is enabled (QSTASH_TOKEN is set).
  * Used by the webhook to decide between async and sync paths.
  */
@@ -74,6 +81,7 @@ export async function enqueueWebhookJob(
   await client.publishJSON({
     url: workerUrl,
     body: params,
+    retries: QSTASH_RETRIES,
     flowControl: { key: flowControlKeyFor(params['From'] ?? 'unknown'), parallelism: 1 },
   })
 }

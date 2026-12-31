@@ -16,7 +16,7 @@ export async function getCustomer(phone: string): Promise<CustomerRecord | null>
     .eq('phone', phone)
     .maybeSingle()
 
-  if (error) throw new Error(`Failed to fetch customer ${phone}: ${error.message}`)
+  if (error) throw new Error(`Failed to fetch customer ${phone}: ${error.message}`, { cause: error })
   return data ? rowToCustomer(data) : null
 }
 
@@ -43,7 +43,7 @@ export async function upsertCustomer(phone: string): Promise<CustomerRecord> {
     .select()
     .single()
 
-  if (error) throw new Error(`Failed to upsert customer ${phone}: ${error.message}`)
+  if (error) throw new Error(`Failed to upsert customer ${phone}: ${error.message}`, { cause: error })
   return rowToCustomer(data)
 }
 
@@ -59,7 +59,7 @@ export async function updateCustomerName(
     .update({ name, last_seen: new Date().toISOString() })
     .eq('phone', phone)
 
-  if (error) throw new Error(`Failed to update customer name for ${phone}: ${error.message}`)
+  if (error) throw new Error(`Failed to update customer name for ${phone}: ${error.message}`, { cause: error })
 }
 
 /**
@@ -67,7 +67,7 @@ export async function updateCustomerName(
  */
 export async function incrementBookingCount(phone: string): Promise<void> {
   const { error } = await supabase.rpc('increment_booking_count', { customer_phone: phone })
-  if (error) throw new Error(`Failed to increment booking count for ${phone}: ${error.message}`)
+  if (error) throw new Error(`Failed to increment booking count for ${phone}: ${error.message}`, { cause: error })
 }
 
 /**
@@ -75,7 +75,7 @@ export async function incrementBookingCount(phone: string): Promise<void> {
  */
 export async function incrementIncidentCount(phone: string): Promise<void> {
   const { error } = await supabase.rpc('increment_incident_count', { customer_phone: phone })
-  if (error) throw new Error(`Failed to increment incident count for ${phone}: ${error.message}`)
+  if (error) throw new Error(`Failed to increment incident count for ${phone}: ${error.message}`, { cause: error })
 }
 
 /**
@@ -83,7 +83,7 @@ export async function incrementIncidentCount(phone: string): Promise<void> {
  */
 export async function isRepeatOffender(phone: string): Promise<boolean> {
   const { data, error } = await supabase.rpc('is_repeat_offender', { p_customer_phone: phone })
-  if (error) throw new Error(`Failed to check repeat offender for ${phone}: ${error.message}`)
+  if (error) throw new Error(`Failed to check repeat offender for ${phone}: ${error.message}`, { cause: error })
   return data as boolean
 }
 

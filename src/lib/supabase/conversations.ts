@@ -49,7 +49,7 @@ export async function getConversationState(
     .eq('customer_phone', phone)
     .maybeSingle()
 
-  if (error) throw new Error(`Failed to fetch conversation for ${phone}: ${error.message}`)
+  if (error) throw new Error(`Failed to fetch conversation for ${phone}: ${error.message}`, { cause: error })
   return data ? rowToState(data) : null
 }
 
@@ -77,7 +77,7 @@ export async function upsertConversationState(
       .eq('version', state.version)
       .select()
 
-    if (error) throw new Error(`Failed to update conversation for ${state.customerPhone}: ${error.message}`)
+    if (error) throw new Error(`Failed to update conversation for ${state.customerPhone}: ${error.message}`, { cause: error })
     if (!data || data.length === 0) throw new ConversationVersionError(state.customerPhone)
     return rowToState(data[0])
   }
@@ -89,7 +89,7 @@ export async function upsertConversationState(
     .select()
     .single()
 
-  if (error) throw new Error(`Failed to upsert conversation for ${state.customerPhone}: ${error.message}`)
+  if (error) throw new Error(`Failed to upsert conversation for ${state.customerPhone}: ${error.message}`, { cause: error })
   return rowToState(data)
 }
 
@@ -109,7 +109,7 @@ export async function advanceStage(
     .eq('version', currentVersion)
     .select('version')
 
-  if (error) throw new Error(`Failed to advance stage for ${phone}: ${error.message}`)
+  if (error) throw new Error(`Failed to advance stage for ${phone}: ${error.message}`, { cause: error })
   if (!data || data.length === 0) throw new ConversationVersionError(phone)
 }
 
@@ -146,7 +146,7 @@ export async function resetConversation(phone: string): Promise<void> {
       { onConflict: 'customer_phone' }
     )
 
-  if (error) throw new Error(`Failed to reset conversation for ${phone}: ${error.message}`)
+  if (error) throw new Error(`Failed to reset conversation for ${phone}: ${error.message}`, { cause: error })
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────

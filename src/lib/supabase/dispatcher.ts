@@ -30,7 +30,7 @@ export async function getDispatcherState(): Promise<DispatcherState | null> {
 
   if (error) {
     if (error.code === 'PGRST116') return null // row not found
-    throw new Error(`Failed to fetch dispatcher state: ${error.message}`)
+    throw new Error(`Failed to fetch dispatcher state: ${error.message}`, { cause: error })
   }
 
   const value = rowToState(data)
@@ -56,7 +56,7 @@ export async function setOnDuty(zone: string): Promise<DispatcherState> {
     .select()
     .single()
 
-  if (error) throw new Error(`Failed to set ON DUTY: ${error.message}`)
+  if (error) throw new Error(`Failed to set ON DUTY: ${error.message}`, { cause: error })
   const value = rowToState(data)
   cache = { value, cachedAt: Date.now() }
   return value
@@ -80,7 +80,7 @@ export async function setOffDuty(): Promise<DispatcherState> {
     .select()
     .single()
 
-  if (error) throw new Error(`Failed to set OFF DUTY: ${error.message}`)
+  if (error) throw new Error(`Failed to set OFF DUTY: ${error.message}`, { cause: error })
   const value = rowToState(data)
   cache = { value, cachedAt: Date.now() }
   return value

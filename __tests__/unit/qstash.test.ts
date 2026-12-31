@@ -91,6 +91,7 @@ describe('enqueueWebhookJob', () => {
     expect(publishJSON).toHaveBeenCalledWith({
       url: 'https://pronto.example.com/api/worker',
       body: params,
+      retries: 3, // the worker relies on this to spot the last attempt (PRO-82)
       flowControl: { key: 'sender-whatsapp14165550001', parallelism: 1 },
     })
   })

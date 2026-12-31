@@ -38,7 +38,7 @@ export async function getBookingById(id: string): Promise<BookingRecord | null> 
 
   if (error) {
     if (error.code === 'PGRST116') return null
-    throw new Error(`Failed to fetch booking ${id}: ${error.message}`)
+    throw new Error(`Failed to fetch booking ${id}: ${error.message}`, { cause: error })
   }
 
   return rowToBooking(data)
@@ -58,7 +58,7 @@ export async function getBookingByQueueNumber(
     .limit(1)
     .maybeSingle()
 
-  if (error) throw new Error(`Failed to fetch booking #${queueNumber}: ${error.message}`)
+  if (error) throw new Error(`Failed to fetch booking #${queueNumber}: ${error.message}`, { cause: error })
   return data ? rowToBooking(data) : null
 }
 
@@ -73,7 +73,7 @@ export async function getPendingBookings(): Promise<BookingRecord[]> {
     .eq('status', 'pending')
     .order('created_at', { ascending: true })
 
-  if (error) throw new Error(`Failed to fetch pending bookings: ${error.message}`)
+  if (error) throw new Error(`Failed to fetch pending bookings: ${error.message}`, { cause: error })
   return (data ?? []).map(rowToBooking)
 }
 
@@ -90,7 +90,7 @@ export async function getActiveBooking(): Promise<BookingRecord | null> {
     .limit(1)
     .maybeSingle()
 
-  if (error) throw new Error(`Failed to fetch active booking: ${error.message}`)
+  if (error) throw new Error(`Failed to fetch active booking: ${error.message}`, { cause: error })
   return data ? rowToBooking(data) : null
 }
 
@@ -128,7 +128,7 @@ export async function createBooking(
     .select()
     .single()
 
-  if (error) throw new Error(`Failed to create booking: ${error.message}`)
+  if (error) throw new Error(`Failed to create booking: ${error.message}`, { cause: error })
   return rowToBooking(data)
 }
 
@@ -142,7 +142,7 @@ export async function markDispatcherNotified(id: string): Promise<void> {
     .update({ dispatcher_notified: true, updated_at: new Date().toISOString() })
     .eq('id', id)
 
-  if (error) throw new Error(`Failed to mark dispatcher notified for booking ${id}: ${error.message}`)
+  if (error) throw new Error(`Failed to mark dispatcher notified for booking ${id}: ${error.message}`, { cause: error })
 }
 
 /**
@@ -156,7 +156,7 @@ export async function markAllUnnotifiedAsNotified(): Promise<void> {
     .eq('status', 'pending')
     .eq('dispatcher_notified', false)
 
-  if (error) throw new Error(`Failed to mark unnotified bookings: ${error.message}`)
+  if (error) throw new Error(`Failed to mark unnotified bookings: ${error.message}`, { cause: error })
 }
 
 /**
@@ -173,7 +173,7 @@ export async function updateBookingStatus(
     .select()
     .single()
 
-  if (error) throw new Error(`Failed to update booking ${id}: ${error.message}`)
+  if (error) throw new Error(`Failed to update booking ${id}: ${error.message}`, { cause: error })
   return rowToBooking(data)
 }
 
@@ -197,7 +197,7 @@ export async function logIncident(
       fee_amount: feeAmount,
     })
 
-  if (error) throw new Error(`Failed to log incident: ${error.message}`)
+  if (error) throw new Error(`Failed to log incident: ${error.message}`, { cause: error })
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────

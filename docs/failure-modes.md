@@ -1,8 +1,8 @@
 # Pronto — Failure Modes & Graceful Degradation
 
-_PRT-41 — last updated 2026-07-06_
+_PRT-41 — last updated 2026-12-30 (PRO-82: QStash retries)_
 
-All webhook paths return HTTP 200 to Twilio unconditionally. Non-200 responses cause Twilio to retry the webhook, which would duplicate bookings and compound any outage.
+`/api/webhook` returns HTTP 200 to Twilio unconditionally. Non-200 responses cause Twilio to retry the webhook, which would duplicate bookings and compound any outage. `/api/worker` returns 503 to QStash only for temporary failures that are safe to retry (see [QStash retries](#qstash-retries-pro-82)).
 
 ---
 
@@ -26,11 +26,12 @@ All webhook paths return HTTP 200 to Twilio unconditionally. Non-200 responses c
 
 **Behaviour:**
 - Any Supabase call throws a JS `Error`.
+- The data layer throws a JS `Error` with the Supabase error as its `cause`, so the processor can tell a connection failure from a bad query.
 - The customer handler propagates the error up.
-- `processor.ts` catches unhandled errors, sends the customer: _"We're experiencing a brief outage — please try again in a few minutes 🙏"_, then re-throws so the worker logs it.
-- The worker returns HTTP 200 to QStash (no retry).
+- **Via QStash, with attempts left:** if the failure is temporary and nothing was written yet, `processor.ts` releases the `MessageSid` claim and the worker returns 503. QStash delivers the message again (up to 3 retries). The customer hears nothing until the retry replies.
+- **Otherwise** (last attempt, inline processing, a permanent error, or the booking was already created): `processor.ts` sends the customer _"We're experiencing a brief outage — please try again in a few minutes 🙏"_, then re-throws so the worker logs it, and the worker returns 200.
 
-**Recovery:** Customer retries when Supabase recovers. No state corruption — the failed write never happened.
+**Recovery:** A short blip recovers on a QStash retry. For a longer outage the customer resends when Supabase recovers. No state corruption: a retry only happens when the failed write never happened.
 
 ---
 
@@ -56,7 +57,7 @@ All webhook paths return HTTP 200 to Twilio unconditionally. Non-200 responses c
 
 **Behaviour:**
 - `sendWhatsApp` is wrapped with `withRetry` (3 attempts, exponential backoff). 4xx errors are not retried.
-- If all retries fail, the send throws.
+- If all retries fail, the send throws. A failed **reply** is not retried through QStash: the conversation was already saved, so running the message again would apply it twice.
 - **During booking flow:** `submitBooking` treats the dispatcher notification send separately — failure is caught and logged, booking stays in DB with `dispatcher_notified = false`. The customer still gets their confirmation reply (it uses a separate send call).
 - **Recovery of un-notified bookings:** When the dispatcher sends `QUEUE` or goes `ON DUTY`, all `pending` bookings with `dispatcher_notified = false` are surfaced and marked as notified.
 
@@ -68,10 +69,8 @@ All webhook paths return HTTP 200 to Twilio unconditionally. Non-200 responses c
 
 **Behaviour:**
 - `enqueueWebhookJob` throws.
-- `/api/webhook` catches it, logs the error, and still returns HTTP 200 to Twilio.
-- The inbound message is lost — it will not be processed.
-
-**Mitigation:** QStash itself has >99.9% uptime. No retry is attempted from our side to avoid duplicate processing. If this becomes a concern, add a dead-letter fallback (sync processing when enqueue fails).
+- `/api/webhook` logs the error and processes the message inline instead (PRT-76), then returns HTTP 200 to Twilio.
+- Inline processing is a single attempt: a failure there sends the outage message and isn't retried.
 
 ---
 
@@ -86,11 +85,17 @@ All webhook paths return HTTP 200 to Twilio unconditionally. Non-200 responses c
 
 ---
 
-## HTTP 200 guarantee
+## HTTP 200 guarantee (Twilio)
 
-Both `/api/webhook` and `/api/worker` always return HTTP 200, even on errors:
+`/api/webhook` always returns TwiML 200, even on errors: try/catch around `enqueueWebhookJob` and `processWebhookPayload`. This prevents Twilio from retrying webhooks.
 
-- `/api/webhook` — try/catch around `enqueueWebhookJob` and `processWebhookPayload`; always returns TwiML 200.
-- `/api/worker` — try/catch around `processWebhookPayload`; always returns `OK` 200.
+## QStash retries (PRO-82)
 
-This prevents Twilio from retrying webhooks and QStash from requeuing failed jobs for errors that are unlikely to resolve on retry.
+`/api/worker` returns 503, so QStash retries, only when **all** of these hold:
+
+1. **The failure is temporary.** `isTransient()` in `src/lib/webhook/failures.ts` accepts network errors, timeouts, HTTP 5xx and 429, Supabase connection, pool and restart errors, and deadlocks. Anything it doesn't recognise counts as permanent.
+2. **Nothing a second run would repeat has been written.** The handler throws `CommittedWriteError`, which is never retried, in two cases: the booking insert fails (it may have committed before the response was lost), or the booking was created but the conversation save failed. A failed reply send isn't retried either.
+3. **QStash has attempts left.** Jobs are published with `retries: 3`, and the worker reads `Upstash-Retried`; 3 means the last attempt.
+4. **The `MessageSid` claim was released.** Otherwise the retry would be dropped as a duplicate.
+
+On a retry the message skips rate limiting, since it was already counted on its first delivery. Everything else returns 200, as before.

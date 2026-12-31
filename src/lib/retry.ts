@@ -45,3 +45,11 @@ export async function withRetry<T>(
   }
   throw lastErr
 }
+
+/** A non-2xx HTTP response, for calls made with fetch(), which doesn't throw on them. */
+export class HttpError extends Error {
+  constructor(public readonly status: number, message: string) {
+    super(message)
+    this.name = 'HttpError'
+  }
+}
