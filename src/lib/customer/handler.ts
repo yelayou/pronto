@@ -16,7 +16,7 @@ import {
   ConversationVersionError,
 } from '@/lib/supabase/conversations'
 import { CommittedWriteError } from '@/lib/webhook/failures'
-import { createBooking, getPendingBookings, markDispatcherNotified } from '@/lib/supabase/bookings'
+import { submitBooking, getPendingBookings, markDispatcherNotified } from '@/lib/supabase/bookings'
 import { geocodeAddress, reverseGeocode, getRoute } from '@/lib/maps/client'
 import { sendWhatsApp } from '@/lib/twilio/client'
 import { extractIntent } from '@/lib/customer/intent'
@@ -70,30 +70,23 @@ export async function handleCustomerMessage(
 
   const replies = [...turn.replies]
 
-  // 1. Booking first, so it exists before the conversation says "confirmed".
-  //    (PRO-79: this order can create a duplicate booking — fix there.)
+  // 1. A booking confirms the conversation and is created in one transaction
+  //    (PRO-79), so a concurrent message can't leave a booking behind an
+  //    unconfirmed conversation. That transaction also saves the conversation.
   const submit = turn.effects.find((e) => e.kind === 'submitBooking')
-  const booking = submit?.kind === 'submitBooking' ? await createBookingOnce(phone, submit.booking) : null
+  const booking = submit?.kind === 'submitBooking' ? await submitOnce(phone, submit.booking) : null
   if (booking && submit?.kind === 'submitBooking') {
     replies.push(bookingSubmittedReply(booking.queueNumber, submit.booking.fareResult))
   }
 
   // 2. Conversation and customer writes.
   const writes: Promise<unknown>[] = []
-  if (turn.conversation.kind === 'save') writes.push(upsertConversationState(turn.conversation.state))
+  if (turn.conversation.kind === 'save' && !booking) writes.push(upsertConversationState(turn.conversation.state))
   if (turn.conversation.kind === 'reset') writes.push(resetConversation(phone))
   for (const effect of turn.effects) {
     if (effect.kind === 'saveCustomerName') writes.push(updateCustomerName(phone, effect.name))
   }
-  try {
-    await Promise.all(writes)
-  } catch (err) {
-    // The booking already exists: running the message again would create a second one (PRO-82).
-    if (booking && !(err instanceof ConversationVersionError)) {
-      throw new CommittedWriteError(`Booking #${booking.queueNumber} created but the conversation wasn't saved`, err)
-    }
-    throw err
-  }
+  await Promise.all(writes)
 
   // 3. Tell the dispatcher. A failure here leaves dispatcherNotified=false for recovery (PRT-45).
   if (booking) {
@@ -112,14 +105,22 @@ export async function handleCustomerMessage(
 }
 
 /**
- * A failed insert may still have committed (e.g. the response was lost on the
- * way back), so it's never retried: a second run could book twice (PRO-82).
+ * Submit the booking against the conversation version this turn loaded.
+ *
+ * - The conversation changed since (a concurrent message won):
+ *   ConversationVersionError, and nothing was written. The processor drops it.
+ * - Any other failure may still have committed (e.g. the response was lost on
+ *   the way back), so it's never retried: a second run could book twice (PRO-82).
  */
-async function createBookingOnce(phone: string, draft: BookingDraft) {
+async function submitOnce(phone: string, draft: BookingDraft) {
+  if (draft.version === undefined) {
+    throw new Error('Cannot submit a booking for a conversation without a version')
+  }
   try {
-    return await createBooking(toBookingInput(phone, draft))
+    return await submitBooking(toBookingInput(phone, draft), draft.version)
   } catch (err) {
-    throw new CommittedWriteError('Booking insert failed and may have been saved', err)
+    if (err instanceof ConversationVersionError) throw err
+    throw new CommittedWriteError('Booking submission failed and may have been saved', err)
   }
 }
 
