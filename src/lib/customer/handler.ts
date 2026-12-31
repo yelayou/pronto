@@ -13,7 +13,9 @@ import {
   getConversationState,
   upsertConversationState,
   resetConversation,
+  ConversationVersionError,
 } from '@/lib/supabase/conversations'
+import { CommittedWriteError } from '@/lib/webhook/failures'
 import { createBooking, getPendingBookings, markDispatcherNotified } from '@/lib/supabase/bookings'
 import { geocodeAddress, reverseGeocode, getRoute } from '@/lib/maps/client'
 import { sendWhatsApp } from '@/lib/twilio/client'
@@ -71,7 +73,7 @@ export async function handleCustomerMessage(
   // 1. Booking first, so it exists before the conversation says "confirmed".
   //    (PRO-79: this order can create a duplicate booking — fix there.)
   const submit = turn.effects.find((e) => e.kind === 'submitBooking')
-  const booking = submit?.kind === 'submitBooking' ? await createBooking(toBookingInput(phone, submit.booking)) : null
+  const booking = submit?.kind === 'submitBooking' ? await createBookingOnce(phone, submit.booking) : null
   if (booking && submit?.kind === 'submitBooking') {
     replies.push(bookingSubmittedReply(booking.queueNumber, submit.booking.fareResult))
   }
@@ -83,7 +85,15 @@ export async function handleCustomerMessage(
   for (const effect of turn.effects) {
     if (effect.kind === 'saveCustomerName') writes.push(updateCustomerName(phone, effect.name))
   }
-  await Promise.all(writes)
+  try {
+    await Promise.all(writes)
+  } catch (err) {
+    // The booking already exists: running the message again would create a second one (PRO-82).
+    if (booking && !(err instanceof ConversationVersionError)) {
+      throw new CommittedWriteError(`Booking #${booking.queueNumber} created but the conversation wasn't saved`, err)
+    }
+    throw err
+  }
 
   // 3. Tell the dispatcher. A failure here leaves dispatcherNotified=false for recovery (PRT-45).
   if (booking) {
@@ -99,6 +109,18 @@ export async function handleCustomerMessage(
   }
 
   return replies.length > 0 ? replies.join('\n\n') : null
+}
+
+/**
+ * A failed insert may still have committed (e.g. the response was lost on the
+ * way back), so it's never retried: a second run could book twice (PRO-82).
+ */
+async function createBookingOnce(phone: string, draft: BookingDraft) {
+  try {
+    return await createBooking(toBookingInput(phone, draft))
+  } catch (err) {
+    throw new CommittedWriteError('Booking insert failed and may have been saved', err)
+  }
 }
 
 function toBookingInput(phone: string, b: BookingDraft) {

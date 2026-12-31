@@ -11,7 +11,7 @@
  */
 
 import type { LatLng, RouteResult } from '@/types'
-import { withRetry } from '@/lib/retry'
+import { withRetry, HttpError } from '@/lib/retry'
 import { logger } from '@/lib/logger'
 
 const API_KEY = process.env.GOOGLE_MAPS_API_KEY
@@ -28,6 +28,16 @@ export interface GeocodeResult {
   formattedAddress: string
 }
 
+/**
+ * fetch() resolves even on a 5xx. Throw instead, so withRetry retries it and
+ * the webhook can tell a Google outage from a bad request (PRO-82).
+ */
+async function fetchOk(url: URL): Promise<Response> {
+  const res = await fetch(url.toString(), { signal: AbortSignal.timeout(5000) })
+  if (!res.ok) throw new HttpError(res.status, `Google Maps responded ${res.status}`)
+  return res
+}
+
 // ─── Geocode ──────────────────────────────────────────────────────────────────
 
 /**
@@ -42,7 +52,7 @@ export async function geocodeUncached(
   url.searchParams.set('region', 'ca')
   url.searchParams.set('key', API_KEY!)
 
-  const res = await withRetry(() => fetch(url.toString(), { signal: AbortSignal.timeout(5000) }))
+  const res = await withRetry(() => fetchOk(url))
   const json = await res.json() as GoogleGeocodeResponse
 
   if (json.status !== 'OK' || json.results.length === 0) {
@@ -75,7 +85,7 @@ export async function reverseGeocode(
   url.searchParams.set('result_type', 'street_address|route')
   url.searchParams.set('key', API_KEY!)
 
-  const res = await withRetry(() => fetch(url.toString(), { signal: AbortSignal.timeout(5000) }))
+  const res = await withRetry(() => fetchOk(url))
   const json = await res.json() as GoogleGeocodeResponse
 
   if (json.status !== 'OK' || json.results.length === 0) {
@@ -115,7 +125,7 @@ export async function getRoute(
   url.searchParams.set('traffic_model', 'best_guess')
   url.searchParams.set('key', API_KEY!)
 
-  const res = await withRetry(() => fetch(url.toString(), { signal: AbortSignal.timeout(5000) }))
+  const res = await withRetry(() => fetchOk(url))
   const json = await res.json() as GoogleDistanceMatrixResponse
 
   if (json.status !== 'OK') {

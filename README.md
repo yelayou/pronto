@@ -126,7 +126,7 @@ Both the Twilio and Supabase clients throw at module load time if required vars 
 | Endpoint           | Purpose |
 |--------------------|---------|
 | `POST /api/webhook` | Twilio inbound handler. Validates `X-Twilio-Signature`, then enqueues to QStash or processes inline. Always returns empty TwiML + HTTP 200 in <200 ms so Twilio never retries. |
-| `POST /api/worker`  | QStash job processor. Validates `upstash-signature` with `QSTASH_CURRENT_SIGNING_KEY` / `QSTASH_NEXT_SIGNING_KEY`, then calls the shared processor. |
+| `POST /api/worker`  | QStash job processor. Validates `upstash-signature` with `QSTASH_CURRENT_SIGNING_KEY` / `QSTASH_NEXT_SIGNING_KEY`, then calls the shared processor. Returns 503 (QStash retries, up to 3 times) only for temporary failures that are safe to retry; otherwise 200. See `docs/failure-modes.md`. |
 | `POST /api/fare`    | Accepts a `FareInput` JSON body, returns a `FareResult`. Handy for manual testing. Requires `distanceKm`, `durationMin`, `serviceType`, `timeOfDay`, `heavyTraffic`. |
 | `GET /api/health`   | `{ status: "ok", service: "pronto", timestamp }` — smoke-test target. |
 

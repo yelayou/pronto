@@ -5,6 +5,7 @@
  *  - The address sent to the Geocoding API uses `Ontario, Canada` (not `Toronto, ON`)
  *  - Addresses in Mississauga, Brampton, and Toronto all use the same province-level bias
  *  - A null result is returned when the API reports a non-OK status
+ *  - A 5xx from Google is retried, then thrown as an HttpError (PRO-82)
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
@@ -19,7 +20,8 @@ vi.mock('@/lib/supabase/geocodeCache', () => ({
 process.env.GOOGLE_MAPS_API_KEY = 'test-key'
 
 // Dynamically import after env is set
-const { geocodeAddress } = await import('@/lib/maps/client')
+const { geocodeAddress, reverseGeocode } = await import('@/lib/maps/client')
+const { HttpError } = await import('@/lib/retry')
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -33,6 +35,8 @@ function makeGeocodeResponse(overrides: Partial<{ status: string; formatted_addr
 
 function mockFetch(body: object) {
   return vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+    ok: true,
+    status: 200,
     json: () => Promise.resolve(body),
   }))
 }
@@ -99,5 +103,34 @@ describe('geocodeAddress — address bias (PRT-58)', () => {
 
     const fetchCall = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0][0] as string
     expect(fetchCall).toContain('region=ca')
+  })
+})
+
+describe('Google 5xx responses (PRO-82)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
+
+  it('retries a 503 and throws an HttpError with the status once retries run out', async () => {
+    vi.useFakeTimers()
+    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 503, json: () => Promise.reject(new SyntaxError('HTML')) })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = reverseGeocode(43.65, -79.38).catch((err: unknown) => err)
+    await vi.runAllTimersAsync()
+    const err = await result
+
+    expect(err).toBeInstanceOf(HttpError)
+    expect((err as InstanceType<typeof HttpError>).status).toBe(503)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('does not retry a 4xx', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 400, json: () => Promise.resolve({}) })
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(reverseGeocode(43.65, -79.38)).rejects.toBeInstanceOf(HttpError)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 })
