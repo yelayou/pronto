@@ -19,12 +19,13 @@
     "chat": "tsx --env-file-if-exists=.env.local scripts/chat.ts"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.120.0",
+    "@ai-sdk/anthropic": "^3.0.150",
+    "@ai-sdk/google": "^3.0.157",
     "@supabase/supabase-js": "^2.43.0",
     "@upstash/qstash": "^2.10.1",
     "@upstash/ratelimit": "^2.0.8",
     "@upstash/redis": "^1.38.0",
-    "ai": "^6.0.277",
+    "ai": "^6.0.356",
     "next": "15.5.29",
     "react": "^18",
     "react-dom": "^18",

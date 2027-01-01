@@ -18,25 +18,23 @@ import {
   type ScriptStep,
 } from '../fixtures/conversation-scripts'
 
-// ─── Fake Claude (third-party SDK) ────────────────────────────────────────────
+// ─── Fake model (AI SDK generateText) ────────────────────────────────────────────
 
-const claude = vi.hoisted(() => ({
+const claude = vi.hoisted(() => {
+  process.env.ANTHROPIC_API_KEY ??= 'test-key'
+  return {
   /** Tool output for the current step (undefined = must not be called). */
   next: undefined as Record<string, unknown> | 'error' | undefined,
   calls: 0,
-}))
+  }
+})
 
-vi.mock('@anthropic-ai/sdk', () => ({
-  default: vi.fn(function () {
-    return {
-      messages: {
-        create: vi.fn(async () => {
-          claude.calls++
-          if (claude.next === undefined || claude.next === 'error') throw new Error('Claude unavailable')
-          return { content: [{ type: 'tool_use', name: 'extract_booking_fields', input: claude.next }] }
-        }),
-      },
-    }
+vi.mock('ai', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('ai')>()),
+  generateText: vi.fn(async () => {
+    claude.calls++
+    if (claude.next === undefined || claude.next === 'error') throw new Error('Claude unavailable')
+    return { toolCalls: [{ toolName: 'extract_booking_fields', input: claude.next }] }
   }),
 }))
 
