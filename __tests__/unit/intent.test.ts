@@ -2,21 +2,23 @@
  * Unit tests for field extraction (PRT-63 / PRT-68 / PRT-69, reworked in PRO-80).
  *
  * extractIntent returns only what the current message changed (a FieldDelta).
- * The Anthropic SDK is mocked — no real API calls are made.
+ * The AI SDK's generateText is mocked — no real API calls are made.
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { ConversationState } from '@/types'
 
-const mockCreate = vi.hoisted(() => vi.fn())
+const mockCreate = vi.hoisted(() => {
+  process.env.ANTHROPIC_API_KEY ??= 'test-key'
+  return vi.fn()
+})
 
-vi.mock('@anthropic-ai/sdk', () => ({
-  default: vi.fn(function () {
-    return { messages: { create: mockCreate } }
-  }),
+vi.mock('ai', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('ai')>()),
+  generateText: mockCreate,
 }))
 
-import { extractIntent } from '@/lib/customer/intent'
+import { extractIntent, resolveIntentModel, DEFAULT_INTENT_MODEL } from '@/lib/customer/intent'
 
 // ─── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -37,7 +39,7 @@ const atConfirm: ConversationState = {
 }
 
 function toolResponse(fields: Record<string, unknown>) {
-  return { content: [{ type: 'tool_use', name: 'extract_booking_fields', input: fields }] }
+  return { toolCalls: [{ toolName: 'extract_booking_fields', input: fields }] }
 }
 
 beforeEach(() => {
@@ -182,7 +184,47 @@ describe('extractIntent — errors', () => {
   })
 
   it('returns no fields when the response has no tool call', async () => {
-    mockCreate.mockResolvedValue({ content: [] })
+    mockCreate.mockResolvedValue({ toolCalls: [] })
     expect(await extractIntent('ride please', collecting)).toEqual({})
+  })
+})
+
+// ─── Model call and selection (PRO-102) ───────────────────────────────────────
+
+describe('extractIntent — model call', () => {
+  it('forces the extraction tool and sends the stage and message', async () => {
+    await extractIntent('to the airport', collecting)
+
+    const args = mockCreate.mock.calls[0][0]
+    expect(args.toolChoice).toEqual({ type: 'tool', toolName: 'extract_booking_fields' })
+    expect(Object.keys(args.tools)).toEqual(['extract_booking_fields'])
+    expect(args.messages[0].content).toContain('Current stage: awaiting_dropoff')
+    expect(args.messages[0].content).toContain('Message: "to the airport"')
+  })
+})
+
+describe('resolveIntentModel', () => {
+  it('defaults to Claude Haiku', () => {
+    expect(DEFAULT_INTENT_MODEL).toBe('anthropic:claude-haiku-4-5-20251001')
+  })
+
+  it('builds a Gemini model from google:<model>', () => {
+    const model = resolveIntentModel('google:gemini-3.5-flash-lite', { GOOGLE_GENERATIVE_AI_API_KEY: 'k' })
+    expect(model).toMatchObject({ provider: expect.stringContaining('google'), modelId: 'gemini-3.5-flash-lite' })
+  })
+
+  it('builds a Claude model from anthropic:<model>', () => {
+    const model = resolveIntentModel('anthropic:claude-haiku-4-5-20251001', { ANTHROPIC_API_KEY: 'k' })
+    expect(model).toMatchObject({ provider: expect.stringContaining('anthropic'), modelId: 'claude-haiku-4-5-20251001' })
+  })
+
+  it.each(['gemini-3.5-flash-lite', 'openai:gpt-5', 'google:', ':model'])('rejects "%s"', (spec) => {
+    expect(() => resolveIntentModel(spec, { GOOGLE_GENERATIVE_AI_API_KEY: 'k' })).toThrow('INTENT_MODEL must be')
+  })
+
+  it("throws when the chosen provider's key is missing", () => {
+    expect(() => resolveIntentModel('google:gemini-3.5-flash-lite', { ANTHROPIC_API_KEY: 'k' })).toThrow(
+      'GOOGLE_GENERATIVE_AI_API_KEY is required'
+    )
   })
 })

@@ -1,11 +1,12 @@
 /**
  * npm run chat — talk to the customer flow from the terminal (PRO-94).
  *
- * Runs decideTurn (src/lib/customer/turn.ts) with real Claude extraction and
+ * Runs decideTurn (src/lib/customer/turn.ts) with real model extraction and
  * real Google Maps, keeping the conversation in memory. No Supabase, no
  * Twilio, no deploy. Applies each turn the way the shell (handler.ts) does.
  *
- * Needs ANTHROPIC_API_KEY. GOOGLE_MAPS_API_KEY is optional: without it, maps
+ * Needs the key for INTENT_MODEL (default Claude: ANTHROPIC_API_KEY; for
+ * "google:<model>": GOOGLE_GENERATIVE_AI_API_KEY). GOOGLE_MAPS_API_KEY is optional: without it, maps
  * are faked (every address resolves; every route is 25 km / 30 min).
  * Keys are read from .env.local if present.
  *
@@ -179,17 +180,23 @@ function command(session: Session, line: string): TurnInput | null | 'quit' {
 // ─── Main ─────────────────────────────────────────────────────────────────────
 
 async function main() {
-  if (!process.env.ANTHROPIC_API_KEY) {
-    out('ANTHROPIC_API_KEY is not set. Add it to .env.local (see .env.example) and try again.')
-    process.exit(1)
-  }
   quietLogs()
 
-  const { decideTurn } = await import('@/lib/customer/turn')
+  // intent.ts checks INTENT_MODEL and its API key when it loads.
+  let decideTurn: typeof import('@/lib/customer/turn').decideTurn
+  let modelName: string
+  try {
+    ;({ decideTurn } = await import('@/lib/customer/turn'))
+    const { DEFAULT_INTENT_MODEL } = await import('@/lib/customer/intent')
+    modelName = process.env.INTENT_MODEL?.trim() || DEFAULT_INTENT_MODEL
+  } catch (err) {
+    out(`${(err as Error).message}. Add it to .env.local (see .env.example) and try again.`)
+    process.exit(1)
+  }
   const resolvers = await buildResolvers()
   const session: Session = { conversation: null, dispatcherOnDuty: true, nextQueueNumber: 1 }
 
-  out(bold('Pronto chat') + dim(` — real Claude, ${fakeMaps ? 'fake maps (no GOOGLE_MAPS_API_KEY or --fake-maps)' : 'real Google Maps'}, in-memory state.`))
+  out(bold('Pronto chat') + dim(` — ${modelName}, ${fakeMaps ? 'fake maps (no GOOGLE_MAPS_API_KEY or --fake-maps)' : 'real Google Maps'}, in-memory state.`))
   out(dim('Type as the customer. /help for commands, Ctrl+D to quit.\n'))
 
   const rl = createInterface({ input: process.stdin, terminal: tty })

@@ -14,7 +14,7 @@ There is no app and no customer-facing web UI. Customers book by texting a Whats
 |-------------|---------------------------------------------|
 | Framework   | Next.js 15 (App Router)                     |
 | Messaging   | Twilio WhatsApp API                         |
-| AI-assisted parsing | Claude via `@anthropic-ai/sdk` (single tool call per message) |
+| AI-assisted parsing | Claude Haiku by default, or Google Gemini, via the Vercel AI SDK (single tool call per message; model set by `INTENT_MODEL`) |
 | Database    | Supabase (Postgres, service-role, server-side only) |
 | Maps        | Google Maps Platform (geocoding + distance matrix) |
 | Async jobs  | Upstash QStash (webhook → worker)           |
@@ -86,8 +86,12 @@ SUPABASE_SERVICE_ROLE_KEY
 # Google Maps — geocoding, distance matrix, geofence
 GOOGLE_MAPS_API_KEY
 
-# Anthropic — Claude, used for AI-assisted intent extraction
+# Intent parser — "provider:model"; default anthropic:claude-haiku-4-5-20251001
+# e.g. google:gemini-3.5-flash-lite. Only the chosen provider's key is required;
+# a missing key or malformed value fails at startup.
+INTENT_MODEL
 ANTHROPIC_API_KEY
+GOOGLE_GENERATIVE_AI_API_KEY
 
 # Dispatcher — E.164 phone of the human operator
 DISPATCHER_PHONE
@@ -256,14 +260,14 @@ Do not mock Supabase or Twilio in unit tests — use MSW in integration tests in
 
 ### Trying the customer flow locally (`npm run chat`)
 
-Type messages as a customer and see Pronto's replies, without WhatsApp, Supabase or a deploy. It runs the real conversation turn (`decideTurn`) with real Claude extraction and real Google Maps, and keeps the conversation in memory.
+Type messages as a customer and see Pronto's replies, without WhatsApp, Supabase or a deploy. It runs the real conversation turn (`decideTurn`) with real model extraction (whatever `INTENT_MODEL` picks) and real Google Maps, and keeps the conversation in memory.
 
-- Needs `ANTHROPIC_API_KEY` in `.env.local`. `GOOGLE_MAPS_API_KEY` is optional: without it (or with `--fake-maps`), every address resolves and every route is 25 km / 30 min.
+- Needs the key for `INTENT_MODEL` in `.env.local`: `ANTHROPIC_API_KEY` by default, or `GOOGLE_GENERATIVE_AI_API_KEY` with `INTENT_MODEL=google:<model>`. `GOOGLE_MAPS_API_KEY` is optional: without it (or with `--fake-maps`), every address resolves and every route is 25 km / 30 min.
 - Commands: `/pin [lat,lng]`, `/state`, `/reset`, `/name [name]`, `/offduty`, `/help`, `/quit`.
-- `npm run chat -- --logs` also shows the app's info logs. Warnings and errors (e.g. a failed Claude call) always show.
+- `npm run chat -- --logs` also shows the app's info logs. Warnings and errors (e.g. a failed model call) always show.
 - Piped input works for quick repeatable checks: `printf 'hi\nSam\na ride\n' | npm run chat`.
 
-Fastest to slowest: unit tests and the scripted conversations (`npx vitest run conversation-scripts`, no network) → `npm run chat` (real Claude and Maps) → WhatsApp against staging (everything real).
+Fastest to slowest: unit tests and the scripted conversations (`npx vitest run conversation-scripts`, no network) → `npm run chat` (real model and Maps) → WhatsApp against staging (everything real).
 
 ---
 
