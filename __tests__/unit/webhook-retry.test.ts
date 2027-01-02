@@ -19,7 +19,8 @@ const verifyQStashSignature = vi.hoisted(() => vi.fn())
 
 vi.mock('@/lib/supabase/idempotency', () => ({ deduplicateMessage, releaseMessage }))
 vi.mock('@/lib/customer/handler', () => ({ handleCustomerMessage }))
-vi.mock('@/lib/dispatcher/handler', () => ({ handleDispatcherMessage: vi.fn() }))
+const handleDispatcherMessage = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/dispatcher/handler', () => ({ handleDispatcherMessage }))
 vi.mock('@/lib/twilio/client', () => ({ sendWhatsApp }))
 vi.mock('@/lib/ratelimit', () => ({ checkRateLimit }))
 vi.mock('@/lib/supabase/client', () => ({ supabase: {} }))
@@ -184,5 +185,24 @@ describe('POST /api/worker — tells QStash whether to retry', () => {
 
     expect(res.status).toBe(200)
     expect(sendWhatsApp).toHaveBeenCalledWith(FROM, 'Hi!')
+  })
+})
+
+// ─── Dispatcher location pins (PRO-108) ──────────────────────────────────────
+
+describe('dispatcher messages', () => {
+  const DISPATCHER = { ...PAYLOAD, From: 'whatsapp:+14165559999' }
+
+  it('passes a location pin to the dispatcher handler', async () => {
+    handleDispatcherMessage.mockResolvedValue('📍 Location updated.')
+    await processWebhookPayload({ ...DISPATCHER, Body: '', Latitude: '43.6532', Longitude: '-79.3832' })
+    expect(handleDispatcherMessage).toHaveBeenCalledWith('', { lat: 43.6532, lng: -79.3832 })
+    expect(handleCustomerMessage).not.toHaveBeenCalled()
+  })
+
+  it('passes no location for a text command', async () => {
+    handleDispatcherMessage.mockResolvedValue('ok')
+    await processWebhookPayload({ ...DISPATCHER, Body: 'On duty' })
+    expect(handleDispatcherMessage).toHaveBeenCalledWith('On duty', undefined)
   })
 })

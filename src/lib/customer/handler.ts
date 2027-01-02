@@ -8,6 +8,7 @@
  */
 
 import { getDispatcherState } from '@/lib/supabase/dispatcher'
+import { distanceLine } from '@/lib/dispatcher/location'
 import { getCustomer, upsertCustomer, updateCustomerName, isRepeatOffender } from '@/lib/supabase/customers'
 import {
   getConversationState,
@@ -171,15 +172,9 @@ async function notifyDispatcher(newQueueNumber: number): Promise<void> {
     const repeatFlag = isNew && repeatOffender ? ' ⚠️ repeat offender' : ''
     const customerLine = isNew && customer?.name ? `\n    👤 ${customer.name}${repeatFlag}` : ''
 
-    let priorityLine = ''
-    if (isNew) {
-      if (dispatcher?.currentLat && dispatcher?.currentLng && b.pickupLat && b.pickupLng) {
-        const km = haversineKm(dispatcher.currentLat, dispatcher.currentLng, b.pickupLat, b.pickupLng)
-        priorityLine = `\n    📏 ~${km.toFixed(1)} km from you`
-      } else if (dispatcher?.currentZone) {
-        priorityLine = `\n    🗺️ Zone: ${dispatcher.currentZone}`
-      }
-    }
+    // Distance from a recent 📍 pin, else the zone (PRO-108).
+    const distance = isNew ? distanceLine(dispatcher, { lat: b.pickupLat, lng: b.pickupLng }, new Date()) : ''
+    const priorityLine = distance ? `\n    ${distance}` : ''
 
     return (
       `${i + 1}️⃣  *#${b.queueNumber}* ${emoji} ${paxOrPkg}${isNew ? ' 🆕' : ''}` +
@@ -196,19 +191,6 @@ async function notifyDispatcher(newQueueNumber: number): Promise<void> {
     `Reply *CONFIRM [#]* or *DECLINE [#]* — e.g. CONFIRM ${newQueueNumber}`
 
   await sendWhatsApp(`whatsapp:${DISPATCHER_PHONE}`, msg)
-}
-
-// ─── Haversine distance ───────────────────────────────────────────────────────
-
-function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
-  const R = 6371
-  const toRad = (deg: number) => deg * Math.PI / 180
-  const dLat = toRad(lat2 - lat1)
-  const dLng = toRad(lng2 - lng1)
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2
-  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────

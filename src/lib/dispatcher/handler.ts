@@ -7,7 +7,8 @@
 
 import { parseDispatcherCommand } from './commands'
 import { ETRANSFER_LINK } from '@/lib/config'
-import { setOnDuty, setOffDuty } from '@/lib/supabase/dispatcher'
+import { setOnDuty, setOffDuty, setLocation } from '@/lib/supabase/dispatcher'
+import { hasFreshLocation, LOCATION_FRESH_MINUTES } from './location'
 import {
   getBookingByQueueNumber,
   getActiveBooking,
@@ -48,12 +49,29 @@ function formatPendingQueue(bookings: BookingRecord[]): string {
     .join('\n\n')
 }
 
+const PIN_INVITE = `📍 Share your location pin to see how far each pickup is from you.`
+
+/**
+ * A 📍 pin from the duty phone (PRO-108): stored on or off duty, so new
+ * booking alerts can show the distance to each pickup.
+ */
+async function handleLocationPin(pin: { lat: number; lng: number }): Promise<string> {
+  const state = await setLocation(pin.lat, pin.lng)
+  const reply =
+    `📍 Location updated. New booking alerts will show how far each pickup is from here ` +
+    `for the next ${LOCATION_FRESH_MINUTES} minutes — share a new pin when you move.`
+  return state.dutyStatus === 'on' ? reply : `${reply}\n\nYou're OFF DUTY — send *ON DUTY* to start taking bookings.`
+}
+
 /**
  * Handle an inbound message from the dispatcher.
- * @param body  Raw WhatsApp message text
- * @returns     Reply text to send back to the dispatcher
+ * @param body      Raw WhatsApp message text
+ * @param location  A shared 📍 pin, if the message is one (PRO-108)
+ * @returns         Reply text to send back to the dispatcher
  */
-export async function handleDispatcherMessage(body: string): Promise<string> {
+export async function handleDispatcherMessage(body: string, location?: { lat: number; lng: number }): Promise<string> {
+  if (location) return handleLocationPin(location)
+
   const command = parseDispatcherCommand(body)
 
   switch (command.type) {
@@ -61,12 +79,16 @@ export async function handleDispatcherMessage(body: string): Promise<string> {
     // ── Duty status ────────────────────────────────────────────────────────────
 
     case 'ON_DUTY': {
-      const [, pending] = await Promise.all([
+      const [state, pending] = await Promise.all([
         setOnDuty(command.zone),
         getPendingBookings(),
       ])
       await markAllUnnotifiedAsNotified()
-      const base = `✅ You're ON DUTY in *${command.zone}*. Bot is active — customers can now book.`
+      const where = command.zone ? ` in *${command.zone}*` : ''
+      const pinLine = hasFreshLocation(state, new Date())
+        ? `📍 Using the location pin you shared. Send a new one when you move.`
+        : PIN_INVITE
+      const base = `✅ You're ON DUTY${where}. Bot is active — customers can now book.\n\n${pinLine}`
       if (pending.length === 0) return base
       return (
         `${base}\n\n` +
@@ -78,7 +100,7 @@ export async function handleDispatcherMessage(body: string): Promise<string> {
 
     case 'OFF_DUTY': {
       await setOffDuty()
-      return `🔴 You're OFF DUTY. Bot is paused — no new bookings will be accepted.`
+      return `🔴 You're OFF DUTY. Bot is paused — no new bookings will be accepted. Your location pin has been cleared.`
     }
 
     // ── Booking lifecycle ──────────────────────────────────────────────────────
@@ -200,6 +222,6 @@ export async function handleDispatcherMessage(body: string): Promise<string> {
 
     case 'UNKNOWN':
     default:
-      return `❓ Unrecognised command: "${command.raw}"\n\nValid commands:\nON DUTY [zone]\nOFF DUTY\nCONFIRM [#]\nDECLINE [#]\nARRIVED\nCOMPLETE\nNOSHOW\nQUEUE`
+      return `❓ Unrecognised command: "${command.raw}"\n\nValid commands:\nON DUTY (zone optional)\nOFF DUTY\nCONFIRM [#]\nDECLINE [#]\nARRIVED\nCOMPLETE\nNOSHOW\nQUEUE\n\nOr share a 📍 location pin.`
   }
 }

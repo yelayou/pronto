@@ -90,6 +90,8 @@ export interface DispatcherState {
   currentZone: string | null
   currentLat?: number
   currentLng?: number
+  /** When the dispatcher last shared a location pin (PRO-108). */
+  locationUpdatedAt?: string
   updatedAt: string
 }
 
