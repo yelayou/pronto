@@ -110,6 +110,7 @@ UPSTASH_REDIS_REST_TOKEN
 
 # Optional tuning
 CONVERSATION_TTL_HOURS          # Expire idle conversations after N hours (default 2)
+CUSTOMER_MODE                   # "on": "c: …" from the duty phone is a customer message (sandbox only, PRO-114)
 DISPATCHER_CACHE_TTL_SECONDS    # In-memory dispatcher state cache TTL (default 30)
 
 # QStash — async webhook processing (optional locally; required in staging/prod)
@@ -282,6 +283,18 @@ Type messages as a customer and see Pronto's replies, without WhatsApp, Supabase
 - Commands: `/pin [lat,lng]`, `/state`, `/reset`, `/name [name]`, `/offduty`, `/help`, `/quit`.
 - `npm run chat -- --logs` also shows the app's info logs. Warnings and errors (e.g. a failed model call) always show.
 - Piped input works for quick repeatable checks: `printf 'hi\nSam\na ride\n' | npm run chat`.
+
+### Testing on staging with one phone (customer mode)
+
+Set `CUSTOMER_MODE=on` in Vercel (the Production environment, which staging uses) and rerun the staging workflow. From the duty phone, start a message with `c:` to send it as a customer from that same number:
+
+```
+c: Hello I need a ride to Terminal 1     ← customer; the reply is marked 🧪 Customer view
+c: 100 King St W                         ← customer
+CONFIRM 1                                ← dispatcher, as usual
+```
+
+Dispatcher commands and 📍 pins from the duty phone work as usual. Customer mode only works while `TWILIO_WHATSAPP_NUMBER` is the Twilio sandbox number (+1 415 523 8886), so it switches itself off on a real WhatsApp Business number even if the variable is left set. Test bookings are saved under the duty phone's number.
 
 Fastest to slowest: unit tests and the scripted conversations (`npx vitest run conversation-scripts`, no network) → `npm run chat` (real model and Maps) → WhatsApp against staging (everything real).
 
