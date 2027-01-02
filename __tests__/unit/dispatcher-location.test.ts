@@ -79,6 +79,12 @@ describe('parseDispatcherCommand — ON DUTY', () => {
     expect(parseDispatcherCommand('on duty  North York ')).toEqual({ type: 'ON_DUTY', zone: 'North York' })
   })
 
+  it('stays fast on a long run of spaces (CodeQL ReDoS check)', () => {
+    const start = performance.now()
+    expect(parseDispatcherCommand(`on duty ${' '.repeat(50_000)}x`)).toEqual({ type: 'ON_DUTY', zone: 'x' })
+    expect(performance.now() - start).toBeLessThan(100)
+  })
+
   it('still rejects text that only starts like the command', () => {
     expect(parseDispatcherCommand('on dutyfree').type).toBe('UNKNOWN')
   })

@@ -25,7 +25,8 @@ export function parseDispatcherCommand(body: string): DispatcherCommand {
   const text = body.trim()
 
   // ON DUTY [zone]  e.g. "ON DUTY" or "ON DUTY Islington" (zone optional, PRO-108)
-  const onDutyMatch = text.match(/^on\s+duty(?:\s+(.+))?$/i)
+  // One \s then .*: the spaces after DUTY can only be matched one way (no ReDoS).
+  const onDutyMatch = text.match(/^on\s+duty(\s.*)?$/i)
   if (onDutyMatch) {
     const zone = onDutyMatch[1]?.trim()
     return zone ? { type: 'ON_DUTY', zone } : { type: 'ON_DUTY' }
