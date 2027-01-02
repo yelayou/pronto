@@ -63,13 +63,25 @@ const MAX_SUGGEST_LENGTH = 30
 
 /** Lower case, straight apostrophes, single spaces, no trailing punctuation. */
 function normalize(text: string): string {
-  return text
-    .toLowerCase()
-    .replace(/[‘’]/g, "'")
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/[.!?,;:]+$/, '')
-    .trim()
+  return stripTrailingPunctuation(
+    text
+      .toLowerCase()
+      .replace(/[‘’]/g, "'")
+      .replace(/\s+/g, ' ')
+      .trim()
+  )
+}
+
+const TRAILING_PUNCTUATION = new Set(['.', '!', '?', ',', ';', ':'])
+
+/**
+ * "Reached?!" → "Reached". A loop rather than a regex: /[.!?]+$/ is
+ * quadratic on a long run of "!" that doesn't end the message (ReDoS).
+ */
+function stripTrailingPunctuation(text: string): string {
+  let end = text.length
+  while (end > 0 && TRAILING_PUNCTUATION.has(text[end - 1])) end--
+  return text.slice(0, end).trim()
 }
 
 /**
@@ -83,7 +95,7 @@ export function parseDispatcherCommand(body: string): DispatcherCommand {
   // The zone keeps its capitals. One \s then .*: no ReDoS.
   const onDutyMatch = raw.match(/^on[\s-]*duty(\s.*)?$/i)
   if (onDutyMatch) {
-    const zone = onDutyMatch[1]?.trim().replace(/[.!?,;:]+$/, '').trim()
+    const zone = stripTrailingPunctuation(onDutyMatch[1]?.trim() ?? '')
     return zone ? { type: 'ON_DUTY', zone } : { type: 'ON_DUTY' }
   }
 

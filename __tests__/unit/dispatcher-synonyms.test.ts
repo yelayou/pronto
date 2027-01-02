@@ -106,6 +106,13 @@ describe('parseDispatcherCommand — capitals, spaces and punctuation', () => {
     expect(parseDispatcherCommand('On duty!')).toEqual({ type: 'ON_DUTY' })
   })
 
+  it('stays fast on a long run of punctuation (no ReDoS)', () => {
+    const start = Date.now()
+    expect(parseDispatcherCommand(`${'!'.repeat(50_000)}x`).type).toBe('UNKNOWN')
+    expect(parseDispatcherCommand(`on duty ${'!'.repeat(50_000)}x`).type).toBe('ON_DUTY')
+    expect(Date.now() - start).toBeLessThan(500)
+  })
+
   it('"Off duty." is OFF_DUTY', () => {
     expect(parseDispatcherCommand('Off duty.')).toEqual({ type: 'OFF_DUTY' })
   })
