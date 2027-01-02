@@ -43,7 +43,15 @@ export function resolveIntentModel(spec: string, env: Record<string, string | un
 }
 
 const INTENT_MODEL = process.env.INTENT_MODEL?.trim() || DEFAULT_INTENT_MODEL
-const model = resolveIntentModel(INTENT_MODEL)
+
+// `next build` loads this module to collect page data. The staging build runs
+// in GitHub Actions after `vercel pull`, which only sees a placeholder for
+// Sensitive variables, so the model is resolved at runtime instead (PRO-104).
+// At runtime it is still resolved on module load, so misconfiguration fails on
+// startup.
+const IS_NEXT_BUILD = process.env.NEXT_PHASE === 'phase-production-build'
+let model: LanguageModel | undefined = IS_NEXT_BUILD ? undefined : resolveIntentModel(INTENT_MODEL)
+const getModel = () => (model ??= resolveIntentModel(INTENT_MODEL))
 
 // ─── Tool schema ──────────────────────────────────────────────────────────────
 
@@ -180,7 +188,7 @@ export async function extractIntent(
 
   try {
     const result = await generateText({
-      model,
+      model: getModel(),
       maxOutputTokens: 1024,
       maxRetries: 2,
       tools: { [TOOL_NAME]: EXTRACTION_TOOL },
