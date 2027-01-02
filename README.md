@@ -147,15 +147,17 @@ Both the Twilio and Supabase clients throw at module load time if required vars 
 
 | Command              | Action                                           |
 |----------------------|--------------------------------------------------|
-| `ON DUTY [zone]`     | Activate bot; the zone is optional (`ON DUTY`, `ON DUTY Islington`) |
-| `OFF DUTY`           | Deactivate bot and clear the location pin        |
-| `CONFIRM [ID]`       | Accept booking, notify customer                  |
-| `DECLINE [ID]`       | Decline booking, notify customer                 |
-| `ARRIVED`            | Send payment instructions (or the card link) to customer |
-| `COMPLETE`           | Mark trip paid, close booking                    |
-| `NOSHOW`             | Log no-show, send $5 fee notice                  |
-| `QUEUE`              | List pending bookings                            |
+| `ON DUTY [zone]`     | Activate bot; the zone is optional (`ON DUTY`, `ON DUTY Islington`). Also: `onduty`, `on-duty`, `online`, `start` |
+| `OFF DUTY`           | Deactivate bot and clear the location pin. Also: `offduty`, `off-duty`, `offline` |
+| `CONFIRM [#]`        | Accept booking, notify customer. Also: `ACCEPT 3`, `OK 3`, `YES 3` |
+| `DECLINE [#]`        | Decline booking, notify customer. Also: `REJECT 3`, `NO 3` |
+| `ARRIVED`            | Send payment instructions (or the card link) to customer. Also: `reached`, `here`, `at pickup`, `I'm here`, `outside` |
+| `COMPLETE`           | Close the booking. Also: `done`, `finished`, `dropped off`, `completed`, `delivered` |
+| `NOSHOW`             | Log no-show, send $5 fee notice. Also: `no show`, `no-show`, `not here`, `didn't show` |
+| `QUEUE`              | List pending bookings. Also: `list`, `pending`, `bookings` |
 | 📍 location pin      | Store the dispatcher's location, on or off duty  |
+
+**Matching (PRO-109).** Commands ignore capitals, extra spaces and trailing punctuation (`Reached!` works). `CONFIRM`/`ACCEPT` and `DECLINE`/`REJECT` also work without a number: with one booking pending they act on it and name it, with several they list them and ask for the number. `YES`, `OK` and `NO` only work with a number. `STOP` is deliberately not a command: Twilio and WhatsApp treat it as opting out. A near miss (`arived`, `confrim 3`) gets *"Did you mean ARRIVED?"*; the full command list only shows when nothing is close. No AI reads dispatcher messages.
 
 **Location pins (PRO-108).** A pin shared from the duty phone is stored with the time it was sent. For the next 60 minutes, new booking alerts show *"📏 ~4.2 km from you (location 25 min ago)"*. After that they fall back to the zone, or show no distance. WhatsApp pins are one-off (there's no live location), so share a new pin when you move.
 
