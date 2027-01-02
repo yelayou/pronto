@@ -88,7 +88,8 @@ GOOGLE_MAPS_API_KEY
 
 # Intent parser — "provider:model"; default anthropic:claude-haiku-4-5-20251001
 # e.g. google:gemini-3.5-flash-lite. Only the chosen provider's key is required;
-# a missing key or malformed value fails at startup.
+# a missing key or malformed value fails at startup (checked at runtime, not
+# during `next build`, so it may be stored as a Sensitive variable in Vercel).
 INTENT_MODEL
 ANTHROPIC_API_KEY
 GOOGLE_GENERATIVE_AI_API_KEY
