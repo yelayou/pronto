@@ -9,6 +9,10 @@
  * are backed by Upstash Redis and coordinate across all serverless instances.
  * Without those vars (local dev / CI) an in-process Map is used instead.
  *
+ * If Redis can't be reached, the check fails open (PRO-105): it logs a warning
+ * and falls back to the in-process Map, so a Redis outage never silences real
+ * customers.
+ *
  * A throttle reply ("Please slow down…") is sent at most once per 60 seconds
  * per phone to avoid reply-spamming a misbehaving client.
  *
@@ -17,6 +21,7 @@
 
 import { Ratelimit } from '@upstash/ratelimit'
 import { Redis } from '@upstash/redis'
+import { logger, maskPhone } from '@/lib/logger'
 
 export type RateLimitResult = {
   limited: boolean
@@ -126,8 +131,13 @@ export async function checkRateLimit(phone: string): Promise<RateLimitResult> {
     !!process.env.UPSTASH_REDIS_REST_TOKEN
 
   if (redisConfigured) {
-    if (!_redisCheck) _redisCheck = buildRedisCheck()
-    return _redisCheck(phone)
+    try {
+      if (!_redisCheck) _redisCheck = buildRedisCheck()
+      return await _redisCheck(phone)
+    } catch (err) {
+      logger.warn('Rate limit check failed — using the in-memory limiter', { phone: maskPhone(phone) }, err)
+      return checkInMemory(phone)
+    }
   }
 
   return checkInMemory(phone)

@@ -101,13 +101,13 @@ export async function decideTurn(
   }
 
   try {
-    if (!convo || convo.stage === 'idle') return freshStart(ctx, now)
-
     // `return await`, not `return`: the catch below only sees errors from awaited promises.
+    if (!convo || convo.stage === 'idle') return await freshStart(ctx, input, now, resolvers)
+
     const turn: Turn = { ctx, convo, input, now, resolvers }
     switch (convo.stage) {
       case 'awaiting_name':
-        return nameCollection(turn)
+        return await nameCollection(turn)
       case 'confirmed':
         return keep(`Your booking is confirmed and waiting for the driver. We'll message you as soon as it's accepted! 🙏`)
       case 'awaiting_confirm':
@@ -149,34 +149,75 @@ interface Turn {
 
 type Draft = Omit<ConversationState, 'updatedAt'>
 
-function freshStart(ctx: TurnContext, now: Date): TurnResult {
-  if (!ctx.customer.name) {
-    assertValidTransition('idle', 'awaiting_name')
-    return save(
-      { customerPhone: ctx.phone, stage: 'awaiting_name' },
-      `${buildGreeting(undefined, ctx.phone, now)}\n\nBefore we get started, what's your name?`
-    )
+/**
+ * The first message of a conversation (PRO-107). Whatever it already says
+ * ("Hello I need a ride to Terminal 1") is kept, so the customer is only asked
+ * what's missing. A plain greeting skips the model call.
+ */
+async function freshStart(ctx: TurnContext, input: TurnInput, now: Date, resolvers: TurnResolvers): Promise<TurnResult> {
+  const name = ctx.customer.name
+  const greeting = buildGreeting(name, ctx.phone, now)
+  const blank: Draft = { customerPhone: ctx.phone, stage: 'idle' }
+
+  const body = textOf(input).trim()
+  const delta = isGreetingOnly(body) ? {} : await resolvers.extractFields(body, { ...blank, updatedAt: now.toISOString() }, name)
+
+  if (!changesFields(delta)) {
+    if (!name) {
+      assertValidTransition('idle', 'awaiting_name')
+      return save({ ...blank, stage: 'awaiting_name' }, `${greeting}\n\nBefore we get started, what's your name?`)
+    }
+    assertValidTransition('idle', 'awaiting_service')
+    return save({ ...blank, stage: 'awaiting_service' }, `${greeting}\n\n${serviceMenuMessage()}`)
   }
-  assertValidTransition('idle', 'awaiting_service')
-  return save(
-    { customerPhone: ctx.phone, stage: 'awaiting_service' },
-    `${buildGreeting(ctx.customer.name, ctx.phone, now)}\n\n${serviceMenuMessage()}`
-  )
+
+  const merged = applyDelta(blank, delta)
+  const intro = `${greeting}\n\n${acknowledge(merged)}`
+
+  // New customer: keep the details (and any landmark still to pick), ask the name first.
+  if (!name) {
+    assertValidTransition('idle', 'awaiting_name')
+    const pendingLandmark = landmarkToAsk(delta)
+    return save({ ...merged, stage: 'awaiting_name', pendingLandmark }, `${intro}\n\nBefore we get started, what's your name?`)
+  }
+
+  const turn: Turn = { ctx, convo: { ...blank, updatedAt: now.toISOString() }, input, now, resolvers }
+  const result = askLandmark(turn, delta, merged) ?? (await advance(turn, merged, undefined, { echo: false }))
+  // A quote already repeats every detail: just greet.
+  const quoted = result.conversation.kind === 'save' && !!result.conversation.state.fareResult
+  return prefix(result, quoted ? greeting : intro)
 }
 
-function nameCollection({ convo, input }: Turn): TurnResult {
+async function nameCollection(turn: Turn): Promise<TurnResult> {
+  const { convo, input } = turn
   const name = textOf(input).trim()
   if (!name || name.length < 2) return keep(`Sorry, I didn't catch that! What's your name?`)
+
+  const effects: TurnEffect[] = [{ kind: 'saveCustomerName', name }]
+  const welcome = `Nice to meet you, *${name}*! 🙌`
+
+  // The first message had details (PRO-107): carry on from the next question.
+  if (convo.pendingLandmark) {
+    assertValidTransition(convo.stage, 'awaiting_landmark')
+    const landmark = LANDMARKS[convo.pendingLandmark.landmarkId]
+    if (landmark) {
+      return { ...save({ ...convo, stage: 'awaiting_landmark' }, `${welcome}\n\n${landmark.prompt}`), effects }
+    }
+  }
+  if (hasDetails(convo)) {
+    const result = await advance(turn, { ...convo, pendingLandmark: undefined }, welcome)
+    return { ...result, effects: [...effects, ...result.effects] }
+  }
 
   assertValidTransition(convo.stage, 'awaiting_service')
   return {
     conversation: { kind: 'save', state: { ...convo, stage: 'awaiting_service' } },
     replies: [
-      `Nice to meet you, *${name}*! 🙌\n\n` +
+      `${welcome}\n\n` +
         `We offer fast, on-demand rides and package delivery across the GTA.\n\n` +
         serviceMenuMessage(),
     ],
-    effects: [{ kind: 'saveCustomerName', name }],
+    effects,
   }
 }
 
@@ -214,14 +255,22 @@ async function fieldCollection(turn: Turn): Promise<TurnResult> {
  * Union Station): ask which one before going on. Null when there's nothing to ask.
  */
 function askLandmark({ convo }: Turn, delta: FieldDelta, merged: Draft): TurnResult | null {
-  if (!delta.needsDisambiguation || !delta.disambiguationField || !delta.landmarkId) return null
-  const landmark = LANDMARKS[delta.landmarkId]
-  if (!landmark) return null
+  const pendingLandmark = landmarkToAsk(delta)
+  if (!pendingLandmark) return null
 
   assertValidTransition(convo.stage, 'awaiting_landmark')
-  const pendingLandmark: PendingLandmark = { field: delta.disambiguationField, landmarkId: delta.landmarkId }
   // Any earlier price was for the old address; the pick quotes again.
-  return save({ ...merged, stage: 'awaiting_landmark', pendingLandmark, fareResult: undefined }, landmark.prompt)
+  return save(
+    { ...merged, stage: 'awaiting_landmark', pendingLandmark, fareResult: undefined },
+    LANDMARKS[pendingLandmark.landmarkId].prompt
+  )
+}
+
+/** The landmark this message named that needs a spot picked, if any. */
+function landmarkToAsk(delta: FieldDelta): PendingLandmark | undefined {
+  if (!delta.needsDisambiguation || !delta.disambiguationField || !delta.landmarkId) return undefined
+  if (!LANDMARKS[delta.landmarkId]) return undefined
+  return { field: delta.disambiguationField, landmarkId: delta.landmarkId }
 }
 
 async function locationPin(turn: Turn, pin: LatLng): Promise<TurnResult> {
@@ -242,19 +291,19 @@ async function locationPin(turn: Turn, pin: LatLng): Promise<TurnResult> {
 
 /**
  * Move to the next unanswered question, or quote once everything is known.
- * `label` (e.g. "📍 Pickup set to …") is put before the reply.
+ * `label` (e.g. "📍 Pickup set to …") is put before the reply. `echo: false`
+ * leaves out the "📍 Pickup: …" line when the reply has already said it.
  */
-async function advance(turn: Turn, draft: Draft, label?: string): Promise<TurnResult> {
+async function advance(turn: Turn, draft: Draft, label?: string, { echo = true } = {}): Promise<TurnResult> {
   const nextStage = computeNextStage(draft)
   let result: TurnResult
   if (nextStage === 'awaiting_confirm') {
     result = await quote(turn, draft)
   } else {
     assertValidTransition(turn.convo.stage, nextStage)
-    result = save({ ...draft, stage: nextStage, pendingLandmark: undefined }, nextPromptForStage(nextStage, draft))
+    result = save({ ...draft, stage: nextStage, pendingLandmark: undefined }, nextPromptForStage(nextStage, draft, echo))
   }
-  if (label) result.replies[0] = `${label}\n\n${result.replies[0]}`
-  return result
+  return label ? prefix(result, label) : result
 }
 
 /** The summary is showing: change it, cancel, confirm, or show it again. */
@@ -345,9 +394,12 @@ async function quote(turn: Turn, draft: Draft): Promise<TurnResult> {
   }
   if (!route) {
     // Keep the answers (and any coordinates found) at the current stage; "yes" retries the quote.
-    assertValidTransition(turn.convo.stage, turn.convo.stage)
+    // From the first message or the name question there's no stage to stay at: wait at
+    // confirmation with no price, where "yes" quotes again.
+    const stayAt = turn.convo.stage === 'idle' || turn.convo.stage === 'awaiting_name' ? 'awaiting_confirm' : turn.convo.stage
+    assertValidTransition(turn.convo.stage, stayAt)
     return save(
-      { ...convo, stage: turn.convo.stage, fareResult: undefined, pendingLandmark: undefined },
+      { ...convo, stage: stayAt, fareResult: undefined, pendingLandmark: undefined },
       `Sorry, I couldn't calculate the route right now. Could you confirm your addresses?\n\n` +
           `📍 Pickup: ${convo.pickupAddress}\n📍 Drop-off: ${convo.dropoffAddress}\n\n` +
           `Reply *yes* to retry or type a corrected address.`
@@ -409,6 +461,26 @@ function changesFields(delta: FieldDelta): boolean {
   return DELTA_FIELDS.some((field) => delta[field] !== undefined)
 }
 
+function hasDetails(convo: Partial<Draft>): boolean {
+  return DELTA_FIELDS.some((field) => convo[field] !== undefined)
+}
+
+// Words that make up a plain hello ("hi", "hey there!", "good morning 👋").
+const GREETING_WORDS = new Set([
+  'hi', 'hii', 'hiya', 'hello', 'helo', 'hey', 'heya', 'yo', 'sup', 'howdy', 'greetings', 'hola', 'bonjour',
+  'salam', 'good', 'morning', 'afternoon', 'evening', 'day', 'there', 'pronto', 'team', 'guys', 'all', 'everyone',
+  'whats', "what's", 'up', 'how', 'are', 'you', 'u', 'doing', 'is', 'it', 'going', 'anyone', 'please', 'thanks',
+])
+
+/**
+ * True when the message is only a greeting (or empty, e.g. a photo with no
+ * caption): nothing for the model to read, so the call is skipped (PRO-107).
+ */
+export function isGreetingOnly(message: string): boolean {
+  const words = message.toLowerCase().replace(/[^a-z' ]/g, ' ').split(/\s+/).filter(Boolean)
+  return words.every((w) => GREETING_WORDS.has(w))
+}
+
 function applyDelta(convo: Draft, delta: FieldDelta): Draft {
   // Coordinates belong to an address: clear them only when the address actually changes.
   const newPickup = delta.pickupAddress && delta.pickupAddress !== convo.pickupAddress
@@ -446,7 +518,9 @@ function currentPrompt(convo: ConversationState): string {
   return nextPromptForStage(convo.stage, convo)
 }
 
-function nextPromptForStage(stage: ConversationStage, convo: Partial<Draft>): string {
+/** `echo: false` leaves out the "📍 Pickup/Drop-off: …" line (the reply already said it). */
+function nextPromptForStage(stage: ConversationStage, convo: Partial<Draft>, echo = true): string {
+  const echoed = (line: string) => (echo ? `${line}\n\n` : '')
   switch (stage) {
     case 'awaiting_service':
       return serviceMenuMessage()
@@ -455,12 +529,12 @@ function nextPromptForStage(stage: ConversationStage, convo: Partial<Draft>): st
         ? `🚗 Great! What's the *pickup address*? Type an address or share your 📍 location.`
         : `📦 Got it! What's the *pickup address* (where we're collecting from)? Type an address or share your 📍 location.`
     case 'awaiting_dropoff':
-      return `📍 Pickup: *${convo.pickupAddress}*\n\nNow, what's the *drop-off address*? Type an address or share your 📍 location.`
+      return `${echoed(`📍 Pickup: *${convo.pickupAddress}*`)}Now, what's the *drop-off address*? Type an address or share your 📍 location.`
     case 'awaiting_pax':
-      return `📍 Drop-off: *${convo.dropoffAddress}*\n\nHow many *passengers*? (including yourself)`
+      return `${echoed(`📍 Drop-off: *${convo.dropoffAddress}*`)}How many *passengers*? (including yourself)`
     case 'awaiting_pkg_size':
       return (
-        `📍 Drop-off: *${convo.dropoffAddress}*\n\n` +
+        echoed(`📍 Drop-off: *${convo.dropoffAddress}*`) +
         `What size is the package?\n\n` +
         `1️⃣  *Small* — fits in a backpack\n` +
         `2️⃣  *Large* — needs both hands`
@@ -500,6 +574,21 @@ function buildProseSummary(convo: Partial<Draft>): string {
   return `Here's what I've got: *${type}* from *${pickup}* to *${dropoff}*, ${details}, paying ${payment}${fareStr}.`
 }
 
+/** What the first message told us, e.g. "Got it — a *ride* to *Terminal 1*." (PRO-107) */
+function acknowledge(convo: Partial<Draft>): string {
+  const from = convo.pickupAddress ? ` from *${convo.pickupAddress}*` : ''
+  const to = convo.dropoffAddress ? ` to *${convo.dropoffAddress}*` : ''
+  if (convo.serviceType) {
+    const service = convo.serviceType === 'ride' ? 'a *ride*' : 'a *package delivery*'
+    return `Got it — ${service}${from}${to}.`
+  }
+  const places = [
+    convo.pickupAddress && `pickup at *${convo.pickupAddress}*`,
+    convo.dropoffAddress && `drop-off at *${convo.dropoffAddress}*`,
+  ].filter(Boolean)
+  return places.length > 0 ? `Got it — ${places.join(', ')}.` : 'Got it!'
+}
+
 function serviceMenuMessage(): string {
   return (
     `What can we help you with today?\n\n` +
@@ -534,6 +623,12 @@ function keep(reply: string): TurnResult {
 
 function save(state: Draft, reply: string): TurnResult {
   return { conversation: { kind: 'save', state }, replies: [reply], effects: [] }
+}
+
+/** Put `text` before the first reply. */
+function prefix(result: TurnResult, text: string): TurnResult {
+  const [first, ...rest] = result.replies
+  return { ...result, replies: [first ? `${text}\n\n${first}` : text, ...rest] }
 }
 
 function textOf(input: TurnInput): string {
