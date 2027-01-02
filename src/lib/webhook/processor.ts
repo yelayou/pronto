@@ -24,6 +24,7 @@ import { TwilioWebhookSchema } from '@/lib/validation/schemas'
 import { ConversationVersionError } from '@/lib/supabase/conversations'
 import { logger, maskPhone } from '@/lib/logger'
 import { canRetry, RetryableFailure } from '@/lib/webhook/failures'
+import { customerModeMessage, CUSTOMER_VIEW_LABEL } from '@/lib/webhook/customerMode'
 
 /** Which delivery of a message this is. */
 export interface DeliveryAttempt {
@@ -56,13 +57,24 @@ export async function processWebhookPayload(
     return
   }
 
-  const { From: from, Body: body, MessageSid: messageSid, Latitude, Longitude } = parsed.data
+  const { From: from, MessageSid: messageSid, Latitude, Longitude } = parsed.data
+  let body = parsed.data.Body
   const lat = Latitude ? parseFloat(Latitude) : undefined
   const lng = Longitude ? parseFloat(Longitude) : undefined
 
   const dispatcherPhone = process.env.DISPATCHER_PHONE
-  const isDispatcher =
+  let isDispatcher =
     from === `whatsapp:${dispatcherPhone}` || from === dispatcherPhone
+
+  // Customer mode (PRO-114): on staging, "c: …" from the duty phone is a
+  // customer message from that number. Off unless CUSTOMER_MODE=on and the
+  // sandbox sender is in use.
+  const asCustomer = isDispatcher ? customerModeMessage(body, lat !== undefined && lng !== undefined) : null
+  if (asCustomer !== null) {
+    logger.info('Customer mode — handling a duty-phone message as a customer', { phone: maskPhone(from) })
+    isDispatcher = false
+    body = asCustomer
+  }
 
   // Rate-limit customer messages (PRT-42). Dispatcher is exempt. A retry was
   // already counted on its first delivery.
@@ -126,7 +138,7 @@ export async function processWebhookPayload(
     // running the message again would apply it twice. sendWhatsApp retries itself.
     if (reply) {
       try {
-        await sendWhatsApp(from, reply)
+        await sendWhatsApp(from, asCustomer !== null ? `${CUSTOMER_VIEW_LABEL}\n\n${reply}` : reply)
       } catch (err) {
         logger.error('Reply could not be sent — the conversation was already saved', {
           phone: maskPhone(from),
