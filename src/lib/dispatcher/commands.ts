@@ -8,7 +8,7 @@
  */
 
 export type DispatcherCommand =
-  | { type: 'ON_DUTY'; zone: string }
+  | { type: 'ON_DUTY'; zone?: string }
   | { type: 'OFF_DUTY' }
   | { type: 'CONFIRM'; queueNumber: number }
   | { type: 'DECLINE'; queueNumber: number }
@@ -24,10 +24,11 @@ export type DispatcherCommand =
 export function parseDispatcherCommand(body: string): DispatcherCommand {
   const text = body.trim()
 
-  // ON DUTY <zone>  e.g. "ON DUTY Islington"
-  const onDutyMatch = text.match(/^on\s+duty\s+(.+)$/i)
+  // ON DUTY [zone]  e.g. "ON DUTY" or "ON DUTY Islington" (zone optional, PRO-108)
+  const onDutyMatch = text.match(/^on\s+duty(?:\s+(.+))?$/i)
   if (onDutyMatch) {
-    return { type: 'ON_DUTY', zone: onDutyMatch[1].trim() }
+    const zone = onDutyMatch[1]?.trim()
+    return zone ? { type: 'ON_DUTY', zone } : { type: 'ON_DUTY' }
   }
 
   // OFF DUTY

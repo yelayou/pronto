@@ -7,13 +7,14 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 // ─── Mocks ────────────────────────────────────────────────────────────────────
 
 const mockSingle = vi.hoisted(() => vi.fn())
+const mockUpsert = vi.hoisted(() => vi.fn())
 
 vi.mock('@/lib/supabase/client', () => ({
   supabase: {
     from: vi.fn().mockReturnValue({
       select: vi.fn().mockReturnThis(),
       eq: vi.fn().mockReturnThis(),
-      upsert: vi.fn().mockReturnThis(),
+      upsert: mockUpsert.mockReturnThis(),
       single: mockSingle,
     }),
   },
@@ -100,5 +101,53 @@ describe('dispatcher state cache', () => {
     await getDispatcherState()
 
     expect(mockSingle).toHaveBeenCalledTimes(1)
+  })
+})
+
+// ─── What each write stores (PRO-108) ────────────────────────────────────────
+
+describe('dispatcher state writes', () => {
+  beforeEach(() => {
+    vi.resetModules()
+    vi.clearAllMocks()
+  })
+
+  const upserted = () => mockUpsert.mock.calls[0][0] as Record<string, unknown>
+
+  it('setOnDuty without a zone stores no zone and leaves the location alone', async () => {
+    mockSingle.mockResolvedValueOnce({ data: { ...onDutyRow, current_zone: null }, error: null })
+    const { setOnDuty } = await import('@/lib/supabase/dispatcher')
+
+    await setOnDuty()
+
+    expect(upserted()).toMatchObject({ duty_status: 'on', current_zone: null })
+    expect(upserted()).not.toHaveProperty('current_lat')
+    expect(upserted()).not.toHaveProperty('location_updated_at')
+  })
+
+  it('setLocation stores the pin and when it was shared, and warms the cache', async () => {
+    const stamped = { ...onDutyRow, current_lat: 43.6532, current_lng: -79.3832, location_updated_at: '2027-01-02T15:00:00.000Z' }
+    mockSingle.mockResolvedValueOnce({ data: stamped, error: null })
+    const { setLocation, getDispatcherState } = await import('@/lib/supabase/dispatcher')
+
+    const state = await setLocation(43.6532, -79.3832)
+
+    expect(upserted()).toMatchObject({ current_lat: 43.6532, current_lng: -79.3832 })
+    expect(upserted().location_updated_at).toEqual(expect.any(String))
+    expect(upserted()).not.toHaveProperty('duty_status')
+    expect(state.locationUpdatedAt).toBe('2027-01-02T15:00:00.000Z')
+    await getDispatcherState()
+    expect(mockSingle).toHaveBeenCalledTimes(1)
+  })
+
+  it('setOffDuty clears the pin and its timestamp', async () => {
+    mockSingle.mockResolvedValueOnce({ data: { ...offDutyRow, location_updated_at: null }, error: null })
+    const { setOffDuty } = await import('@/lib/supabase/dispatcher')
+
+    const state = await setOffDuty()
+
+    expect(upserted()).toMatchObject({ duty_status: 'off', current_lat: null, current_lng: null, location_updated_at: null })
+    expect(state.currentLat).toBeUndefined()
+    expect(state.locationUpdatedAt).toBeUndefined()
   })
 })

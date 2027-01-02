@@ -141,13 +141,17 @@ Both the Twilio and Supabase clients throw at module load time if required vars 
 
 | Command              | Action                                           |
 |----------------------|--------------------------------------------------|
-| `ON DUTY <zone>`     | Activate bot, set current zone                   |
-| `OFF DUTY`           | Deactivate bot                                   |
+| `ON DUTY [zone]`     | Activate bot; the zone is optional (`ON DUTY`, `ON DUTY Islington`) |
+| `OFF DUTY`           | Deactivate bot and clear the location pin        |
 | `CONFIRM [ID]`       | Accept booking, notify customer                  |
 | `DECLINE [ID]`       | Decline booking, notify customer                 |
 | `ARRIVED`            | Trigger payment instructions to customer         |
 | `COMPLETE`           | Mark trip paid, close booking                    |
 | `NOSHOW`             | Log no-show, send $5 fee notice                  |
+| `QUEUE`              | List pending bookings                            |
+| 📍 location pin      | Store the dispatcher's location, on or off duty  |
+
+**Location pins (PRO-108).** A pin shared from the duty phone is stored with the time it was sent. For the next 60 minutes, new booking alerts show *"📏 ~4.2 km from you (location 25 min ago)"*. After that they fall back to the zone, or show no distance. WhatsApp pins are one-off (there's no live location), so share a new pin when you move.
 
 ---
 

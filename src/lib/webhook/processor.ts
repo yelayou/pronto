@@ -86,7 +86,7 @@ export async function processWebhookPayload(
   }
 
   if (isDispatcher) {
-    const reply = await handleDispatcherMessage(body)
+    const reply = await handleDispatcherMessage(body, lat !== undefined && lng !== undefined ? { lat, lng } : undefined)
     await sendWhatsApp(from, reply)
   } else {
     let reply: string | null
