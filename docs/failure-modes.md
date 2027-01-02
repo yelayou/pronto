@@ -1,6 +1,6 @@
 # Pronto — Failure Modes & Graceful Degradation
 
-_PRT-41 — last updated 2026-12-31 (PRO-82: QStash retries; PRO-79: atomic booking submission)_
+_PRT-41 — last updated 2027-01-01 (PRO-105: rate limiter fails open)_
 
 `/api/webhook` returns HTTP 200 to Twilio unconditionally. Non-200 responses cause Twilio to retry the webhook, which would duplicate bookings and compound any outage. `/api/worker` returns 503 to QStash only for temporary failures that are safe to retry (see [QStash retries](#qstash-retries-pro-82)).
 
@@ -89,10 +89,10 @@ _PRT-41 — last updated 2026-12-31 (PRO-82: QStash retries; PRO-79: atomic book
 
 ### Upstash Redis unavailable (rate limiting)
 
-**Trigger:** `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` are set but Redis is unreachable.
+**Trigger:** `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` are set but Redis is unreachable (e.g. the database was deleted, as on staging on 2027-01-01).
 
 **Behaviour:**
-- `checkRateLimit` falls back to the in-process `Map` store automatically.
+- `checkRateLimit` catches the Redis error, logs _"Rate limit check failed — using the in-memory limiter"_ (warn, phone masked) and falls back to the in-process `Map` store (PRO-105). Before PRO-105 this document said so but the code didn't: the error escaped and the customer got no reply.
 - Rate limits continue to work per-instance but are not coordinated across serverless instances.
 - No customer impact during the outage beyond slightly relaxed per-instance limits.
 
