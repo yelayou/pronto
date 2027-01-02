@@ -103,6 +103,8 @@ const PAX_PROMPT = 'How many *passengers*?'
 const PAYMENT_PROMPT = 'How would you like to pay?'
 const DROPOFF_PROMPT = "what's the *drop-off address*?"
 const PKG_SIZE_PROMPT = 'What size is the package?'
+/** The reply doesn't show the service menu. */
+const NO_SERVICE_MENU = /^(?![\s\S]*What can we help you with today\?)/
 
 const [TERMINAL_1] = LANDMARKS.pearson.options
 const [, UNION_BAY_ST] = LANDMARKS.union_station.options
@@ -221,6 +223,183 @@ export const CONVERSATION_SCRIPTS: ConversationScript[] = [
         reply: ['✅ Booking *#1* submitted!'],
         stage: 'confirmed',
         booking: { serviceType: 'package', packageSize: 'small', fragile: false, recipientName: 'Maria Lopez', paymentMethod: 'etransfer' },
+      },
+    ],
+  },
+
+  // ─── First message (PRO-107) ──────────────────────────────────────────────
+
+  {
+    name: 'returning customer: the first message already says where to go',
+    world: { customerName: 'Ana' },
+    steps: [
+      {
+        say: 'Hello I need a ride to Terminal 1',
+        claude: { serviceType: 'ride', dropoffAddress: 'Terminal 1' },
+        reply: ['Ana', 'Got it — a *ride* to *Terminal 1*.', "What's the *pickup address*?", NO_SERVICE_MENU],
+        stage: 'awaiting_pickup',
+        saved: { serviceType: 'ride', dropoffAddress: 'Terminal 1' },
+      },
+      {
+        say: '100 King St W',
+        claude: { pickupAddress: '100 King St W' },
+        reply: [PAX_PROMPT],
+        stage: 'awaiting_pax',
+      },
+      {
+        say: 'just me',
+        claude: { passengerCount: 1 },
+        reply: [PAYMENT_PROMPT],
+        stage: 'awaiting_payment',
+      },
+      {
+        say: 'cash',
+        claude: { paymentMethod: 'cash' },
+        reply: ['from *100 King St W* to *Terminal 1*', RIDE_FARE_RANGE],
+        stage: 'awaiting_confirm',
+      },
+      {
+        say: 'yes',
+        reply: ['✅ Booking *#1* submitted!'],
+        stage: 'confirmed',
+        booking: { serviceType: 'ride', pickupAddress: '100 King St W', dropoffAddress: 'Terminal 1', passengerCount: 1 },
+      },
+    ],
+  },
+
+  {
+    name: 'returning customer: pickup and drop-off in the first message are said once',
+    world: { customerName: 'Ana' },
+    steps: [
+      {
+        say: 'hi, ride from 123 Queen St W to 456 Bloor St W please',
+        claude: { serviceType: 'ride', pickupAddress: '123 Queen St W', dropoffAddress: '456 Bloor St W' },
+        reply: ['Got it — a *ride* from *123 Queen St W* to *456 Bloor St W*.', PAX_PROMPT, /^(?![\s\S]*📍 Drop-off)/],
+        stage: 'awaiting_pax',
+      },
+    ],
+  },
+
+  {
+    name: 'new customer: details in the first message are kept while we ask their name',
+    world: {},
+    steps: [
+      {
+        say: 'hey, can you deliver a package from 10 Bay St to 200 Front St W?',
+        claude: { serviceType: 'package', pickupAddress: '10 Bay St', dropoffAddress: '200 Front St W' },
+        reply: ['Got it — a *package delivery* from *10 Bay St* to *200 Front St W*.', "what's your name?"],
+        stage: 'awaiting_name',
+        saved: { serviceType: 'package', pickupAddress: '10 Bay St', dropoffAddress: '200 Front St W' },
+      },
+      {
+        say: 'Sam',
+        reply: ['Nice to meet you, *Sam*!', PKG_SIZE_PROMPT, NO_SERVICE_MENU],
+        stage: 'awaiting_pkg_size',
+        customerName: 'Sam',
+        saved: { serviceType: 'package', pickupAddress: '10 Bay St', dropoffAddress: '200 Front St W' },
+      },
+    ],
+  },
+
+  {
+    name: 'a plain greeting gets the menu without a model call',
+    world: { customerName: 'Ana' },
+    steps: [{ say: 'Hey there, good morning! 👋', reply: ['Ana', SERVICE_MENU], stage: 'awaiting_service' }],
+  },
+
+  {
+    name: 'a first message with nothing to book gets the menu',
+    world: { customerName: 'Ana' },
+    steps: [{ say: 'can you help me?', claude: {}, reply: [SERVICE_MENU], stage: 'awaiting_service' }],
+  },
+
+  {
+    name: 'the model is unavailable on the first message: the conversation starts as usual',
+    world: {},
+    steps: [{ say: 'I need a ride to Terminal 1', claude: 'error', reply: ["what's your name?"], stage: 'awaiting_name' }],
+  },
+
+  {
+    name: 'returning customer: a landmark in the first message asks which terminal',
+    world: { customerName: 'Ana' },
+    steps: [
+      {
+        say: 'ride from 100 King St W to the airport',
+        claude: { serviceType: 'ride', pickupAddress: '100 King St W', dropoffAddress: 'the airport' },
+        reply: ['Got it — a *ride* from *100 King St W* to *the airport*.', 'Which terminal at Pearson?'],
+        stage: 'awaiting_landmark',
+        saved: { pendingLandmark: { field: 'dropoff', landmarkId: 'pearson' } },
+      },
+      {
+        say: '1',
+        reply: ['📍 Drop-off set to *Terminal 1*', PAX_PROMPT],
+        stage: 'awaiting_pax',
+        saved: { dropoffAddress: 'Terminal 1', dropoffLat: TERMINAL_1.lat, pendingLandmark: undefined },
+      },
+    ],
+  },
+
+  {
+    name: 'new customer: a landmark in the first message is asked after their name',
+    world: {},
+    steps: [
+      {
+        say: 'pick me up at union station',
+        claude: { pickupAddress: 'Union Station' },
+        reply: ['Got it — pickup at *Union Station*.', "what's your name?"],
+        stage: 'awaiting_name',
+        saved: { pickupAddress: 'Union Station', pendingLandmark: { field: 'pickup', landmarkId: 'union_station' } },
+      },
+      {
+        say: 'Sam',
+        reply: ['Nice to meet you, *Sam*!', 'Which entrance at Union Station?'],
+        stage: 'awaiting_landmark',
+        customerName: 'Sam',
+      },
+      {
+        say: '2',
+        reply: ['📍 Pickup set to *Bay St entrance*', SERVICE_MENU],
+        stage: 'awaiting_service',
+        saved: { pickupAddress: UNION_BAY_ST.label, pickupLat: UNION_BAY_ST.lat, pendingLandmark: undefined },
+      },
+    ],
+  },
+
+  {
+    name: 'everything in the first message: the booking is quoted straight away',
+    world: { customerName: 'Ana' },
+    steps: [
+      {
+        say: 'ride from 123 Queen St W to 456 Bloor St W, 2 of us, cash',
+        claude: { serviceType: 'ride', pickupAddress: '123 Queen St W', dropoffAddress: '456 Bloor St W', passengerCount: 2, paymentMethod: 'cash' },
+        reply: ['Ana', "Here's what I've got: *ride* from *123 Queen St W* to *456 Bloor St W*, 2 passengers", RIDE_FARE_RANGE, /^(?![\s\S]*Got it —)/],
+        stage: 'awaiting_confirm',
+        saved: { fareResult: expectFare(25.086) },
+      },
+      {
+        say: 'yes',
+        reply: ['✅ Booking *#1* submitted!'],
+        stage: 'confirmed',
+        booking: { serviceType: 'ride', passengerCount: 2, paymentMethod: 'cash' },
+      },
+    ],
+  },
+
+  {
+    name: 'everything in the first message but the route fails: the quote is retried on yes',
+    world: { customerName: 'Ana', noRoute: true },
+    steps: [
+      {
+        say: 'ride from 123 Queen St W to 456 Bloor St W, just me, cash',
+        claude: { serviceType: 'ride', pickupAddress: '123 Queen St W', dropoffAddress: '456 Bloor St W', passengerCount: 1, paymentMethod: 'cash' },
+        reply: ["couldn't calculate the route", 'Reply *yes* to retry'],
+        stage: 'awaiting_confirm',
+        saved: { pickupAddress: '123 Queen St W', dropoffAddress: '456 Bloor St W', fareResult: undefined },
+      },
+      {
+        say: 'yes',
+        reply: ["couldn't calculate the route"],
+        stage: 'awaiting_confirm',
       },
     ],
   },

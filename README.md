@@ -168,6 +168,8 @@ idle
   → confirmed              booking created, dispatcher notified
 ```
 
+The first message is read like any other (PRO-107): "Hello I need a ride to Terminal 1" skips the service question and asks for the pickup. A plain greeting ("hi", "good morning") gets the menu without a model call. New customers are asked their name first; anything the first message said is kept for after it.
+
 Conversation state is persisted in Supabase keyed on the customer's phone number. Transitions are enforced by an explicit transition map (PRT-44), writes use optimistic locking (PRT-46), and idle conversations expire after 2 hours (PRT-34).
 
 ---
