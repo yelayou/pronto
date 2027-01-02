@@ -46,6 +46,8 @@ describe('assertValidTransition — valid transitions pass', () => {
     ['idle', 'awaiting_name'],
     ['idle', 'awaiting_service'],
     ['awaiting_name', 'awaiting_service'],
+    ['idle', 'awaiting_pickup'],                // first message named the service (PRO-107)
+    ['awaiting_name', 'awaiting_pickup'],       // name after a first message with details (PRO-107)
     ['awaiting_service', 'awaiting_pickup'],
     ['awaiting_service', 'awaiting_landmark'],
     ['awaiting_service', 'awaiting_confirm'],   // NLU captured all fields at once
@@ -96,7 +98,6 @@ describe('assertValidTransition — invalid transitions throw', () => {
     ['awaiting_confirm', 'awaiting_payment'],   // payment is never cleared
     ['awaiting_confirm', 'idle'],
     ['awaiting_pax', 'awaiting_service'],       // backward
-    ['awaiting_name', 'awaiting_pickup'],       // skips awaiting_service
     ['idle', 'confirmed'],                      // impossible jump
     ['awaiting_pax', 'confirmed'],              // only from awaiting_confirm
     ['awaiting_landmark', 'idle'],

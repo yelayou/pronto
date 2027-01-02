@@ -14,6 +14,9 @@
  * - When T is complete the turn quotes. If an address can't be geocoded it is
  *   cleared and asked for again; if routing fails the stage stays the same.
  * - awaiting_confirm moves only by confirming or by a correction (same rules).
+ * - The first message (idle), and the name reply after it (awaiting_name),
+ *   start from no fields and follow the same rules, except that a failed
+ *   route waits at awaiting_confirm (PRO-107).
  */
 
 import { describe, it, expect } from 'vitest'
@@ -77,6 +80,21 @@ function requiredTransitions(): Record<ConversationStage, Set<ConversationStage>
   required.awaiting_confirm.add('confirmed')
 
   const states = allFieldStates()
+
+  // First message and the name reply: from no fields to any T (PRO-107).
+  for (const from of ['idle', 'awaiting_name'] as const) {
+    const add = (to: ConversationStage) => required[from].add(to)
+    add('awaiting_landmark')
+    for (const t of states) {
+      const next = computeNextStage(t)
+      add(next)
+      if (next === 'awaiting_confirm') {
+        add(computeNextStage({ ...t, pickupAddress: undefined }))
+        add(computeNextStage({ ...t, dropoffAddress: undefined }))
+      }
+    }
+  }
+
   for (const s of states) {
     const natural = computeNextStage(s)
     // Stages a conversation holding S can be stored at.

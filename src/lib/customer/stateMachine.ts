@@ -32,6 +32,10 @@ export class InvalidTransitionError extends Error {
  *    awaiting_landmark can exit to any collection stage.
  *  - A correction at confirmation can name a landmark, so awaiting_confirm can
  *    go to awaiting_landmark (PRO-96).
+ *  - The first message can already hold details ("a ride to Terminal 1"), so
+ *    idle can go to any collection stage, and so can awaiting_name once a new
+ *    customer gives their name (PRO-107). If routing fails there, the
+ *    conversation waits at awaiting_confirm with no price.
  * What it still forbids: entering awaiting_name or awaiting_service from the
  * middle of a booking, reaching confirmed except from awaiting_confirm, and
  * leaving confirmed.
@@ -43,9 +47,19 @@ const DETAIL_STAGES: ConversationStage[] = [
   'awaiting_payment',
 ]
 
+/** Where the first message (or the name reply after it) can lead. */
+const FIRST_MESSAGE_STAGES: ConversationStage[] = [
+  'awaiting_service',
+  'awaiting_pickup',
+  'awaiting_dropoff',
+  ...DETAIL_STAGES,
+  'awaiting_confirm',
+  'awaiting_landmark',
+]
+
 export const ALLOWED_TRANSITIONS: Record<ConversationStage, ConversationStage[]> = {
-  idle: ['awaiting_name', 'awaiting_service'],
-  awaiting_name: ['awaiting_service'],
+  idle: ['awaiting_name', ...FIRST_MESSAGE_STAGES],
+  awaiting_name: FIRST_MESSAGE_STAGES,
   awaiting_service: [
     'awaiting_service',
     'awaiting_pickup',
