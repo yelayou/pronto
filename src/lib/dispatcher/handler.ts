@@ -16,10 +16,14 @@ import {
   updateBookingStatus,
   logIncident,
   markAllUnnotifiedAsNotified,
+  saveStripeSession,
 } from '@/lib/supabase/bookings'
 import { incrementIncidentCount } from '@/lib/supabase/customers'
 import { sendWhatsApp } from '@/lib/twilio/client'
 import { resetConversation } from '@/lib/supabase/conversations'
+import { createCheckoutLink, expireCheckoutLink } from '@/lib/stripe/client'
+import { PAYMENT_LABEL } from '@/lib/paymentLabel'
+import { logger } from '@/lib/logger'
 
 const NOSHOW_FEE = 5.00
 
@@ -38,7 +42,7 @@ function formatPendingQueue(bookings: BookingRecord[]): string {
         b.serviceType === 'ride'
           ? `${b.passengerCount ?? 1} pax`
           : `${b.packageSize ?? 'small'}${b.fragile ? ' · fragile' : ''}`
-      const payment = b.paymentMethod === 'cash' ? 'cash' : 'e-transfer'
+      const payment = PAYMENT_LABEL[b.paymentMethod]
       return (
         `${i + 1}️⃣  *#${b.queueNumber}* ${emoji} ${detail}\n` +
         `    📍 ${b.pickupAddress}\n` +
@@ -47,6 +51,36 @@ function formatPendingQueue(bookings: BookingRecord[]): string {
       )
     })
     .join('\n\n')
+}
+
+/** What the customer is told to pay when the driver arrives, and a note for the dispatcher. */
+async function paymentRequest(booking: BookingRecord): Promise<{ message: string; note: string }> {
+  const arrived = `Your driver has arrived!`
+  const amount = `*$${booking.fare.toFixed(2)}* (HST included)`
+  const sent = `Payment instructions sent to customer.`
+
+  if (booking.paidAt) {
+    return { message: `${arrived} You've already paid — you're all set. ✅`, note: `Already paid by card.` }
+  }
+  if (booking.paymentMethod === 'cash') {
+    return { message: `${arrived} Please pay ${amount} in *cash* 💵`, note: sent }
+  }
+
+  const etransfer = `${arrived} Please send ${amount} via *Interac e-Transfer* to:\n${ETRANSFER_LINK} 💸`
+  if (booking.paymentMethod === 'etransfer') return { message: etransfer, note: sent }
+
+  // Card (PRO-90). If Stripe is down, the customer still needs a way to pay.
+  try {
+    const { sessionId, url } = await createCheckoutLink(booking)
+    await saveStripeSession(booking.id, sessionId)
+    return {
+      message: `${arrived} Please pay ${amount} by *card* here:\n${url} 💳`,
+      note: `Card payment link sent to customer. You'll get a message when they've paid.`,
+    }
+  } catch (err) {
+    logger.error('Card link failed — asking for e-transfer instead', { bookingId: booking.id }, err)
+    return { message: etransfer, note: `⚠️ The card link couldn't be created, so the customer was asked to pay by e-transfer.` }
+  }
 }
 
 const PIN_INVITE = `📍 Share your location pin to see how far each pickup is from you.`
@@ -161,13 +195,10 @@ export async function handleDispatcherMessage(body: string, location?: { lat: nu
 
       await updateBookingStatus(booking.id, 'arrived')
 
-      const paymentMsg = booking.paymentMethod === 'cash'
-        ? `Your driver has arrived! Please pay *$${booking.fare.toFixed(2)}* (HST included) in *cash* 💵`
-        : `Your driver has arrived! Please send *$${booking.fare.toFixed(2)}* (HST included) via *Interac e-Transfer* to:\n${ETRANSFER_LINK} 💸`
+      const { message, note } = await paymentRequest(booking)
+      await sendWhatsApp(booking.customerPhone, message)
 
-      await sendWhatsApp(booking.customerPhone, paymentMsg)
-
-      return `📍 Marked as ARRIVED for booking *${booking.id.slice(0, 8)}*. Payment instructions sent to customer.`
+      return `📍 Marked as ARRIVED for booking *${booking.id.slice(0, 8)}*. ${note}`
     }
 
     case 'COMPLETE': {
@@ -185,7 +216,11 @@ export async function handleDispatcherMessage(body: string, location?: { lat: nu
         `Thank you for riding with Pronto! 🚗 Have a great day. Book again anytime by messaging us here.`
       )
 
-      return `✅ Booking *#${booking.queueNumber}* marked COMPLETE. Ride closed.`
+      const unpaid = booking.paymentMethod === 'card' && !booking.paidAt
+        ? `\n\n⚠️ No card payment received yet. Please check with the customer.`
+        : ''
+
+      return `✅ Booking *#${booking.queueNumber}* marked COMPLETE. Ride closed.${unpaid}`
     }
 
     case 'NOSHOW': {
@@ -196,6 +231,15 @@ export async function handleDispatcherMessage(body: string, location?: { lat: nu
       await logIncident(booking.customerPhone, booking.id, 'noshow', NOSHOW_FEE)
       await incrementIncidentCount(booking.customerPhone)
       await resetConversation(booking.customerPhone)
+
+      // Close the card link: it charges the full fare for a trip that didn't happen.
+      if (booking.stripeSessionId && !booking.paidAt) {
+        try {
+          await expireCheckoutLink(booking.stripeSessionId)
+        } catch (err) {
+          logger.error('Failed to close card link after no-show', { bookingId: booking.id }, err)
+        }
+      }
 
       await sendWhatsApp(
         booking.customerPhone,
