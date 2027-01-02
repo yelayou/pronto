@@ -61,8 +61,6 @@ export interface ConversationScript {
     customerName?: string
     /** Default true. */
     dispatcherOnDuty?: boolean
-    /** Stripe is configured. Default false. */
-    cardEnabled?: boolean
     /** Stored conversation before the first message; absent = none. */
     conversation?: Omit<ConversationState, 'customerPhone' | 'updatedAt'>
     /** Addresses geocoding can't resolve. */
@@ -114,54 +112,6 @@ const [, UNION_BAY_ST] = LANDMARKS.union_station.options
 // ─── Scripts ──────────────────────────────────────────────────────────────────
 
 export const CONVERSATION_SCRIPTS: ConversationScript[] = [
-  {
-    name: 'paying by card (PRO-90)',
-    world: { customerName: 'Ana', cardEnabled: true },
-    steps: [
-      {
-        say: 'ride from 123 Queen St W to 456 Bloor St W for 1',
-        claude: { serviceType: 'ride', pickupAddress: '123 Queen St W', dropoffAddress: '456 Bloor St W', passengerCount: 1 },
-        reply: [PAYMENT_PROMPT, '*Card*', '"card"'],
-        stage: 'awaiting_payment',
-      },
-      {
-        say: 'apple pay',
-        claude: { paymentMethod: 'card' },
-        reply: ['paying by card', RIDE_FARE_RANGE],
-        stage: 'awaiting_confirm',
-        saved: { paymentMethod: 'card' },
-      },
-      { say: 'yes', reply: ['submitted'], stage: 'confirmed', booking: { paymentMethod: 'card' } },
-    ],
-  },
-  {
-    name: 'asking for card when it is off asks again (PRO-90)',
-    world: {
-      customerName: 'Ana',
-      conversation: { ...RIDE_AWAITING_CONFIRM, stage: 'awaiting_payment', paymentMethod: undefined, fareResult: undefined },
-    },
-    steps: [
-      {
-        say: 'card',
-        claude: { paymentMethod: 'card' },
-        reply: [PAYMENT_PROMPT, /^(?![\s\S]*\*Card\*)/],
-        stage: 'awaiting_payment',
-        saved: { paymentMethod: undefined },
-      },
-    ],
-  },
-  {
-    name: '"yes, by card" when card is off does not book with cash (PRO-90)',
-    world: { customerName: 'Ana', conversation: RIDE_AWAITING_CONFIRM },
-    steps: [
-      {
-        say: 'yes, by card',
-        claude: { paymentMethod: 'card', confirmationIntent: 'confirm' },
-        reply: ['paying cash'],
-        stage: 'awaiting_confirm',
-      },
-    ],
-  },
   {
     name: 'first-time customer books a ride, one field per message',
     world: {},

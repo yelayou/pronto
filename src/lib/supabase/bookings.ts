@@ -209,35 +209,6 @@ export async function updateBookingStatus(
   return rowToBooking(data)
 }
 
-/** Remember the Stripe checkout page sent to the customer (PRO-90). */
-export async function saveStripeSession(id: string, sessionId: string): Promise<void> {
-  const { error } = await supabase
-    .from(TABLE)
-    .update({ stripe_session_id: sessionId, updated_at: new Date().toISOString() })
-    .eq('id', id)
-
-  if (error) throw new Error(`Failed to save Stripe session for booking ${id}: ${error.message}`, { cause: error })
-}
-
-/**
- * Record a card payment confirmed by Stripe (PRO-90).
- * @returns the booking, or null if it was already paid or doesn't exist — so
- *   only the first of several deliveries gets a booking back.
- */
-export async function markBookingPaid(id: string, paymentIntentId: string | null): Promise<BookingRecord | null> {
-  const now = new Date().toISOString()
-  const { data, error } = await supabase
-    .from(TABLE)
-    .update({ paid_at: now, stripe_payment_intent_id: paymentIntentId, updated_at: now })
-    .eq('id', id)
-    .is('paid_at', null)
-    .select()
-    .maybeSingle()
-
-  if (error) throw new Error(`Failed to mark booking ${id} paid: ${error.message}`, { cause: error })
-  return data ? rowToBooking(data) : null
-}
-
 // ─── Incidents ────────────────────────────────────────────────────────────────
 
 /**
@@ -287,7 +258,5 @@ function rowToBooking(row: Record<string, unknown>): BookingRecord {
     createdAt: row.created_at as string,
     updatedAt: row.updated_at as string,
     dispatcherNotified: (row.dispatcher_notified as boolean) ?? false,
-    stripeSessionId: row.stripe_session_id != null ? (row.stripe_session_id as string) : undefined,
-    paidAt: row.paid_at != null ? (row.paid_at as string) : undefined,
   }
 }

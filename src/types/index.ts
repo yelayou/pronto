@@ -3,7 +3,7 @@
 export type ServiceType = 'ride' | 'package'
 export type PackageSize = 'small' | 'large'
 export type TimeOfDay = 'normal' | 'peak' | 'late'
-export type PaymentMethod = 'cash' | 'etransfer' | 'card'
+export type PaymentMethod = 'cash' | 'etransfer'
 export type BookingStatus =
   | 'pending'
   | 'confirmed'
@@ -71,10 +71,6 @@ export interface BookingRecord {
   updatedAt: string
   /** False if the initial dispatcher WhatsApp notification failed — needs recovery (PRT-45). */
   dispatcherNotified: boolean
-  /** The Stripe checkout page sent on ARRIVED, for card bookings (PRO-90). */
-  stripeSessionId?: string
-  /** When Stripe confirmed the card payment. Not tracked for cash or e-transfer. */
-  paidAt?: string
 }
 
 // ─── Customer types ───────────────────────────────────────────────────────────

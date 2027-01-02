@@ -226,7 +226,6 @@ async function main() {
             conversation: session.conversation,
             customer: { name: session.customerName },
             dispatcherOnDuty: session.dispatcherOnDuty,
-            cardEnabled: true,
           },
           input,
           new Date(),

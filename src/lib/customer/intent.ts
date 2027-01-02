@@ -99,8 +99,8 @@ const EXTRACTION_TOOL = tool({
       },
       paymentMethod: {
         type: 'string',
-        enum: ['cash', 'etransfer', 'card'],
-        description: 'Payment method: cash, e-transfer, or card (credit or debit card, Apple Pay, Google Pay)'
+        enum: ['cash', 'etransfer'],
+        description: 'Payment method: cash or e-transfer'
       },
       confirmationIntent: {
         type: 'string',
@@ -156,7 +156,7 @@ function toDelta(raw: Record<string, unknown>): FieldDelta {
     packageSize: oneOf(raw.packageSize, ['small', 'large'] as const),
     fragile: typeof raw.fragile === 'boolean' ? raw.fragile : undefined,
     recipientName: text(raw.recipientName),
-    paymentMethod: oneOf(raw.paymentMethod, ['cash', 'etransfer', 'card'] as const),
+    paymentMethod: oneOf(raw.paymentMethod, ['cash', 'etransfer'] as const),
     confirmationIntent: oneOf(raw.confirmationIntent, ['confirm', 'cancel', 'correction'] as const),
   }
 
