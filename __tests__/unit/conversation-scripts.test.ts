@@ -47,6 +47,7 @@ interface World {
   conversation: ConversationState | null
   customerName?: string
   dispatcherOnDuty: boolean
+  cardEnabled: boolean
   bookings: BookingRecord[]
   resolvers: TurnResolvers
 }
@@ -68,6 +69,7 @@ function createWorld(script: ConversationScript): World {
       : null,
     customerName: script.world.customerName,
     dispatcherOnDuty: script.world.dispatcherOnDuty ?? true,
+    cardEnabled: script.world.cardEnabled ?? false,
     bookings: [],
     resolvers: {
       extractFields: extractIntent,
@@ -139,6 +141,7 @@ async function runStep(world: World, step: ScriptStep, label: string) {
       conversation: clone(world.conversation),
       customer: { name: world.customerName },
       dispatcherOnDuty: world.dispatcherOnDuty,
+      cardEnabled: world.cardEnabled,
     },
     typeof step.say === 'string' ? { kind: 'text', body: step.say } : { kind: 'pin', ...step.say.pin },
     SCRIPT_NOW,

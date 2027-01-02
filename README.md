@@ -100,6 +100,10 @@ DISPATCHER_PHONE
 # Payment — Interac autodeposit email or link
 ETRANSFER_LINK
 
+# Card payments (optional; set both or neither — setting one fails at startup)
+STRIPE_SECRET_KEY               # Card is offered to customers once both are set
+STRIPE_WEBHOOK_SECRET           # Signing secret of the /api/stripe webhook endpoint
+
 # Upstash Redis — per-phone rate limiting (optional locally; falls back to in-memory)
 UPSTASH_REDIS_REST_URL
 UPSTASH_REDIS_REST_TOKEN
@@ -132,6 +136,7 @@ Both the Twilio and Supabase clients throw at module load time if required vars 
 |--------------------|---------|
 | `POST /api/webhook` | Twilio inbound handler. Validates `X-Twilio-Signature`, then enqueues to QStash or processes inline. Always returns empty TwiML + HTTP 200 in <200 ms so Twilio never retries. |
 | `POST /api/worker`  | QStash job processor. Validates `upstash-signature` with `QSTASH_CURRENT_SIGNING_KEY` / `QSTASH_NEXT_SIGNING_KEY`, then calls the shared processor. Returns 503 (QStash retries, up to 3 times) only for temporary failures that are safe to retry; otherwise 200. See `docs/failure-modes.md`. |
+| `POST /api/stripe`  | Stripe webhook (`checkout.session.completed`). Verifies `stripe-signature`, marks the booking paid and messages the customer and dispatcher. 404 when card payments are off. |
 | `POST /api/fare`    | Accepts a `FareInput` JSON body, returns a `FareResult`. Handy for manual testing. Requires `distanceKm`, `durationMin`, `serviceType`, `timeOfDay`, `heavyTraffic`. |
 | `GET /api/health`   | `{ status: "ok", service: "pronto", timestamp }` — smoke-test target. |
 
@@ -145,13 +150,17 @@ Both the Twilio and Supabase clients throw at module load time if required vars 
 | `OFF DUTY`           | Deactivate bot and clear the location pin        |
 | `CONFIRM [ID]`       | Accept booking, notify customer                  |
 | `DECLINE [ID]`       | Decline booking, notify customer                 |
-| `ARRIVED`            | Trigger payment instructions to customer         |
+| `ARRIVED`            | Send payment instructions (or the card link) to customer |
 | `COMPLETE`           | Mark trip paid, close booking                    |
 | `NOSHOW`             | Log no-show, send $5 fee notice                  |
 | `QUEUE`              | List pending bookings                            |
 | 📍 location pin      | Store the dispatcher's location, on or off duty  |
 
 **Location pins (PRO-108).** A pin shared from the duty phone is stored with the time it was sent. For the next 60 minutes, new booking alerts show *"📏 ~4.2 km from you (location 25 min ago)"*. After that they fall back to the zone, or show no distance. WhatsApp pins are one-off (there's no live location), so share a new pin when you move.
+
+**Card payments (PRO-90).** `ARRIVED` sends a Stripe Checkout link for the exact fare, valid for 24 hours. Only the Stripe webhook marks a booking paid. If Stripe is down, the customer is asked for an e-transfer instead. `COMPLETE` warns if the card payment hasn't arrived, and `NOSHOW` closes the link. Refunds are made in the Stripe dashboard.
+
+To turn it on: apply the `20270102000001_card_payments.sql` migration, add a webhook endpoint in Stripe for `https://<domain>/api/stripe` with the event `checkout.session.completed`, then set both `STRIPE_*` variables and redeploy.
 
 ---
 
@@ -167,7 +176,7 @@ idle
   → awaiting_pax           rides: how many passengers?
   → awaiting_pkg_size      packages: small or large?
   → awaiting_recipient     packages: recipient name
-  → awaiting_payment       cash or e-transfer?
+  → awaiting_payment       cash, e-transfer or card (if Stripe is set up)?
   → awaiting_confirm       show fare estimate, confirm booking
   → confirmed              booking created, dispatcher notified
 ```
