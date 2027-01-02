@@ -53,6 +53,50 @@ function formatPendingQueue(bookings: BookingRecord[]): string {
     .join('\n\n')
 }
 
+/** One line per booking: number, service and route. */
+function shortQueue(bookings: BookingRecord[]): string {
+  return bookings
+    .map((b, i) =>
+      `${i + 1}️⃣  *#${b.queueNumber}* — ${b.serviceType === 'ride' ? '🚗' : '📦'} ${b.pickupAddress} → ${b.dropoffAddress}`
+    )
+    .join('\n')
+}
+
+/** The bookings still waiting, after one has been confirmed or declined. */
+async function remainingQueue(): Promise<string> {
+  const remaining = await getPendingBookings()
+  return remaining.length > 0
+    ? `\n\n*${remaining.length} booking(s) still pending:*\n` + shortQueue(remaining)
+    : `\n\nNo more pending bookings.`
+}
+
+/** "#7 (Union Station → Terminal 1)", so the dispatcher sees which one it was. */
+function bookingLabel(b: BookingRecord): string {
+  return `*#${b.queueNumber}* (${b.pickupAddress} → ${b.dropoffAddress})`
+}
+
+async function confirmBooking(booking: BookingRecord): Promise<string> {
+  await updateBookingStatus(booking.id, 'confirmed')
+  await sendWhatsApp(
+    booking.customerPhone,
+    `✅ Your booking is confirmed! Your driver is on the way to *${booking.pickupAddress}*.\n\nWe'll notify you when they arrive. 🚗`
+  )
+  return `✅ Confirmed ${bookingLabel(booking)}. Customer notified.${await remainingQueue()}`
+}
+
+async function declineBooking(booking: BookingRecord): Promise<string> {
+  await updateBookingStatus(booking.id, 'declined')
+  await resetConversation(booking.customerPhone)
+  await sendWhatsApp(
+    booking.customerPhone,
+    `Sorry, we're unable to accept your booking at this time. Please try again in a few minutes. 🙏`
+  )
+  return `🚫 Declined ${bookingLabel(booking)}. Customer notified.${await remainingQueue()}`
+}
+
+const COMMAND_LIST =
+  `Valid commands:\nON DUTY (zone optional)\nOFF DUTY\nCONFIRM [#]\nDECLINE [#]\nARRIVED\nCOMPLETE\nNOSHOW\nQUEUE\n\nOr share a 📍 location pin.`
+
 /** What the customer is told to pay when the driver arrives, and a note for the dispatcher. */
 async function paymentRequest(booking: BookingRecord): Promise<{ message: string; note: string }> {
   const arrived = `Your driver has arrived!`
@@ -139,54 +183,30 @@ export async function handleDispatcherMessage(body: string, location?: { lat: nu
 
     // ── Booking lifecycle ──────────────────────────────────────────────────────
 
-    case 'CONFIRM': {
-      const booking = await getBookingByQueueNumber(command.queueNumber)
-      if (!booking) return `❌ Booking *#${command.queueNumber}* not found.`
-      if (booking.status !== 'pending') {
-        return `⚠️ Booking *#${command.queueNumber}* is already *${booking.status}*.`
-      }
-
-      await updateBookingStatus(booking.id, 'confirmed')
-
-      await sendWhatsApp(
-        booking.customerPhone,
-        `✅ Your booking is confirmed! Your driver is on the way to *${booking.pickupAddress}*.\n\nWe'll notify you when they arrive. 🚗`
-      )
-
-      // Show remaining queue after confirming
-      const remaining = await getPendingBookings()
-      const queueSuffix = remaining.length > 0
-        ? `\n\n*${remaining.length} booking(s) still pending:*\n` + remaining.map((b, i) =>
-            `${i + 1}️⃣  *#${b.queueNumber}* — ${b.serviceType === 'ride' ? '🚗' : '📦'} ${b.pickupAddress} → ${b.dropoffAddress}`
-          ).join('\n')
-        : `\n\nNo more pending bookings.`
-
-      return `✅ Confirmed *#${command.queueNumber}*. Customer notified.${queueSuffix}`
-    }
-
+    case 'CONFIRM':
     case 'DECLINE': {
-      const booking = await getBookingByQueueNumber(command.queueNumber)
-      if (!booking) return `❌ Booking *#${command.queueNumber}* not found.`
-      if (booking.status !== 'pending') {
-        return `⚠️ Booking *#${command.queueNumber}* is already *${booking.status}*.`
+      const action = command.type
+      let booking: BookingRecord | null
+      if (command.queueNumber !== undefined) {
+        booking = await getBookingByQueueNumber(command.queueNumber)
+        if (!booking) return `❌ Booking *#${command.queueNumber}* not found.`
+        if (booking.status !== 'pending') {
+          return `⚠️ Booking *#${command.queueNumber}* is already *${booking.status}*.`
+        }
+      } else {
+        // No number (PRO-109): act only when there's exactly one to act on.
+        const pending = await getPendingBookings()
+        if (pending.length === 0) return `📋 No pending bookings to ${action.toLowerCase()}.`
+        if (pending.length > 1) {
+          return (
+            `📋 *${pending.length} bookings are pending* — which one?\n\n` +
+            shortQueue(pending) +
+            `\n\nReply *${action} [#]*, e.g. *${action} ${pending[0].queueNumber}*.`
+          )
+        }
+        booking = pending[0]
       }
-
-      await updateBookingStatus(booking.id, 'declined')
-      await resetConversation(booking.customerPhone)
-
-      await sendWhatsApp(
-        booking.customerPhone,
-        `Sorry, we're unable to accept your booking at this time. Please try again in a few minutes. 🙏`
-      )
-
-      const remaining = await getPendingBookings()
-      const queueSuffix = remaining.length > 0
-        ? `\n\n*${remaining.length} booking(s) still pending:*\n` + remaining.map((b, i) =>
-            `${i + 1}️⃣  *#${b.queueNumber}* — ${b.serviceType === 'ride' ? '🚗' : '📦'} ${b.pickupAddress} → ${b.dropoffAddress}`
-          ).join('\n')
-        : `\n\nNo more pending bookings.`
-
-      return `🚫 Declined *#${command.queueNumber}*. Customer notified.${queueSuffix}`
+      return action === 'CONFIRM' ? confirmBooking(booking) : declineBooking(booking)
     }
 
     case 'ARRIVED': {
@@ -266,6 +286,9 @@ export async function handleDispatcherMessage(body: string, location?: { lat: nu
 
     case 'UNKNOWN':
     default:
-      return `❓ Unrecognised command: "${command.raw}"\n\nValid commands:\nON DUTY (zone optional)\nOFF DUTY\nCONFIRM [#]\nDECLINE [#]\nARRIVED\nCOMPLETE\nNOSHOW\nQUEUE\n\nOr share a 📍 location pin.`
+      if (command.suggestion) {
+        return `❓ Did you mean *${command.suggestion}*?\n\nSend *${command.suggestion}* to do that.`
+      }
+      return `❓ Unrecognised command: "${command.raw}"\n\n${COMMAND_LIST}`
   }
 }
