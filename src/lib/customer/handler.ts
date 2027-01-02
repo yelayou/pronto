@@ -28,6 +28,8 @@ import {
   type TurnInput,
   type TurnResolvers,
 } from '@/lib/customer/turn'
+import { PAYMENT_LABEL } from '@/lib/paymentLabel'
+import { isCardEnabled } from '@/lib/stripe/client'
 import { logger } from '@/lib/logger'
 
 const DISPATCHER_PHONE = process.env.DISPATCHER_PHONE!
@@ -63,7 +65,13 @@ export async function handleCustomerMessage(
   const [customer, conversation] = await Promise.all([upsertCustomer(phone), getConversationState(phone)])
 
   const turn = await decideTurn(
-    { phone, conversation, customer: { name: customer.name }, dispatcherOnDuty: dispatcher?.dutyStatus === 'on' },
+    {
+      phone,
+      conversation,
+      customer: { name: customer.name },
+      dispatcherOnDuty: dispatcher?.dutyStatus === 'on',
+      cardEnabled: isCardEnabled(),
+    },
     input,
     new Date(),
     resolvers
@@ -168,7 +176,7 @@ async function notifyDispatcher(newQueueNumber: number): Promise<void> {
     const paxOrPkg = b.serviceType === 'ride'
       ? `${b.passengerCount ?? 1} pax`
       : `${b.packageSize ?? 'small'}${b.fragile ? ' · fragile' : ''}`
-    const payment = b.paymentMethod === 'cash' ? 'cash' : 'e-transfer'
+    const payment = PAYMENT_LABEL[b.paymentMethod]
     const repeatFlag = isNew && repeatOffender ? ' ⚠️ repeat offender' : ''
     const customerLine = isNew && customer?.name ? `\n    👤 ${customer.name}${repeatFlag}` : ''
 

@@ -55,6 +55,8 @@ export interface TurnContext {
   conversation: ConversationState | null
   customer: { name?: string }
   dispatcherOnDuty: boolean
+  /** Whether customers can pay by card, i.e. Stripe is configured (PRO-90). */
+  cardEnabled: boolean
 }
 
 export type TurnInput =
@@ -90,8 +92,9 @@ export async function decideTurn(
   ctx: TurnContext,
   input: TurnInput,
   now: Date,
-  resolvers: TurnResolvers
+  lookups: TurnResolvers
 ): Promise<TurnResult> {
+  const resolvers = ctx.cardEnabled ? lookups : withoutCard(lookups)
   if (!ctx.dispatcherOnDuty) return keep(offDutyMessage())
 
   let convo = ctx.conversation
@@ -122,9 +125,29 @@ export async function decideTurn(
     if (err instanceof InvalidTransitionError && convo) {
       // Keep everything the customer has told us and ask the current question again.
       logger.error('Invalid stage transition — keeping state', { phone: maskPhone(ctx.phone) }, err)
-      return keep(currentPrompt(convo))
+      return keep(currentPrompt(convo, ctx.cardEnabled))
     }
     throw err
+  }
+}
+
+/**
+ * Card payments are off: drop "card" from what the model read, so the customer
+ * is asked again. A "yes" in the same message ("yes, by card") is dropped too,
+ * or it would book with the payment method they just changed from.
+ */
+function withoutCard(resolvers: TurnResolvers): TurnResolvers {
+  return {
+    ...resolvers,
+    extractFields: async (...args) => {
+      const delta = await resolvers.extractFields(...args)
+      if (delta.paymentMethod !== 'card') return delta
+      return {
+        ...delta,
+        paymentMethod: undefined,
+        confirmationIntent: delta.confirmationIntent === 'confirm' ? undefined : delta.confirmationIntent,
+      }
+    },
   }
 }
 
@@ -301,7 +324,7 @@ async function advance(turn: Turn, draft: Draft, label?: string, { echo = true }
     result = await quote(turn, draft)
   } else {
     assertValidTransition(turn.convo.stage, nextStage)
-    result = save({ ...draft, stage: nextStage, pendingLandmark: undefined }, nextPromptForStage(nextStage, draft, echo))
+    result = save({ ...draft, stage: nextStage, pendingLandmark: undefined }, nextPromptForStage(nextStage, draft, turn.ctx.cardEnabled, echo))
   }
   return label ? prefix(result, label) : result
 }
@@ -382,7 +405,7 @@ async function quote(turn: Turn, draft: Draft): Promise<TurnResult> {
     assertValidTransition(turn.convo.stage, nextStage)
     return save(
       { ...cleared, stage: nextStage },
-      `Sorry, I couldn't find *${missing.join('* or *')}* on the map.\n\n${nextPromptForStage(nextStage, cleared)}`
+      `Sorry, I couldn't find *${missing.join('* or *')}* on the map.\n\n${nextPromptForStage(nextStage, cleared, turn.ctx.cardEnabled)}`
     )
   }
 
@@ -507,7 +530,7 @@ function setPlace(convo: Draft, field: 'pickup' | 'dropoff', address: string, at
 // ─── Replies ──────────────────────────────────────────────────────────────────
 
 /** The question the customer is currently being asked. */
-function currentPrompt(convo: ConversationState): string {
+function currentPrompt(convo: ConversationState, cardEnabled: boolean): string {
   if (convo.stage === 'awaiting_landmark' && convo.pendingLandmark) {
     const landmark = LANDMARKS[convo.pendingLandmark.landmarkId]
     if (landmark) return landmark.prompt
@@ -515,11 +538,11 @@ function currentPrompt(convo: ConversationState): string {
   if (convo.stage === 'awaiting_confirm') {
     return `${buildProseSummary(convo)}\n\nDoes that look right? Just say *yes* to confirm or let me know what to change.`
   }
-  return nextPromptForStage(convo.stage, convo)
+  return nextPromptForStage(convo.stage, convo, cardEnabled)
 }
 
 /** `echo: false` leaves out the "📍 Pickup/Drop-off: …" line (the reply already said it). */
-function nextPromptForStage(stage: ConversationStage, convo: Partial<Draft>, echo = true): string {
+function nextPromptForStage(stage: ConversationStage, convo: Partial<Draft>, cardEnabled: boolean, echo = true): string {
   const echoed = (line: string) => (echo ? `${line}\n\n` : '')
   switch (stage) {
     case 'awaiting_service':
@@ -543,7 +566,7 @@ function nextPromptForStage(stage: ConversationStage, convo: Partial<Draft>, ech
       if (convo.fragile === undefined) return `Is the package fragile? _(We'll handle it with extra care, +$3.00)_`
       return `What's the *recipient's name*? (Who should the driver ask for at drop-off?)`
     case 'awaiting_payment':
-      return paymentPrompt()
+      return paymentPrompt(cardEnabled)
     default:
       return `Got it! Anything else?`
   }
@@ -566,7 +589,7 @@ function buildProseSummary(convo: Partial<Draft>): string {
     details = `${size} package${fragileLabel}${recipientLabel}`
   }
 
-  const payment = convo.paymentMethod === 'cash' ? 'cash' : 'Interac e-Transfer'
+  const payment = { cash: 'cash', etransfer: 'Interac e-Transfer', card: 'by card' }[convo.paymentMethod ?? 'cash']
   const fareStr = convo.fareResult
     ? ` — estimated *$${convo.fareResult.rangeL.toFixed(2)}–$${convo.fareResult.rangeH.toFixed(2)}* (HST included)`
     : ''
@@ -598,12 +621,14 @@ function serviceMenuMessage(): string {
   )
 }
 
-function paymentPrompt(): string {
+function paymentPrompt(cardEnabled: boolean): string {
   return (
     `How would you like to pay?\n\n` +
     `💵  *Cash* — pay the driver directly\n` +
-    `📲  *Interac e-Transfer*\n\n` +
-    `Just say "cash" or "e-transfer"!`
+    `📲  *Interac e-Transfer*\n` +
+    (cardEnabled
+      ? `💳  *Card* — we'll send a secure payment link when your driver arrives\n\nJust say "cash", "e-transfer" or "card"!`
+      : `\nJust say "cash" or "e-transfer"!`)
   )
 }
 
